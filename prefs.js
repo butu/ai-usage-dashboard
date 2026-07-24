@@ -1,0 +1,731 @@
+import Adw from 'gi://Adw';
+import Gtk from 'gi://Gtk';
+import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
+import Gdk from 'gi://Gdk';
+import Soup from 'gi://Soup?version=3.0';
+
+import {ExtensionPreferences} from 'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js';
+
+const PROVIDERS = [
+    {key: 'provider-claude', title: 'Claude'},
+    {key: 'provider-gemini', title: 'Gemini'},
+    {key: 'provider-openai-privat', title: 'OpenAI (privat)'},
+    {key: 'provider-openai-firma', title: 'OpenAI (firma)'},
+    {key: 'provider-zai', title: 'Z.ai'},
+    {key: 'provider-opencode-go', title: 'opencode go'},
+];
+
+const GO_LIMITS = [
+    {key: 'go-limit-5h', title: '5h limit ($)'},
+    {key: 'go-limit-7d', title: '7d limit ($)'},
+    {key: 'go-limit-30d', title: '30d limit ($)'},
+];
+
+// --- Own credential store (ADR 0002) --------------------------------------
+//
+// ~/.config/ai-usage-panel/credentials.json, chmod 600, atomic writes
+// (tmp + rename). Shared format with collector/providers/gemini.js, but
+// re-implemented here (GJS/Gio, no Node) rather than shared as a module —
+// prefs.js and the Node collector run in entirely different JS runtimes.
+
+const CREDENTIALS_DIR = GLib.build_filenamev(
+    [GLib.get_user_config_dir(), 'ai-usage-panel']);
+const CREDENTIALS_PATH = GLib.build_filenamev(
+    [CREDENTIALS_DIR, 'credentials.json']);
+
+// Reads the own credential store. Returns {} on any error or if the file
+// does not exist yet — never throws.
+function readCredentialStore() {
+    const file = Gio.File.new_for_path(CREDENTIALS_PATH);
+
+    try {
+        const [ok, bytes] = file.load_contents(null);
+
+        if (!ok)
+            return {};
+
+        const text = new TextDecoder('utf-8').decode(bytes);
+        const parsed = JSON.parse(text);
+
+        return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch (e) {
+        return {};
+    }
+}
+
+// Writes the own credential store atomically (tmp file + rename) and sets
+// chmod 600 on it. Throws on failure so the caller can surface an error to
+// the user (unlike the collector's best-effort writer, a failed write here
+// means the login the user just performed was lost).
+function writeCredentialStore(store) {
+    GLib.mkdir_with_parents(CREDENTIALS_DIR, 0o700);
+
+    const tmpPath = `${CREDENTIALS_PATH}.tmp-${GLib.uuid_string_random()}`;
+    const contents = JSON.stringify(store, null, 2);
+    const bytes = new TextEncoder().encode(contents);
+
+    const tmpFile = Gio.File.new_for_path(tmpPath);
+    tmpFile.replace_contents(bytes, null, false, Gio.FileCreateFlags.NONE, null);
+    tmpFile.set_attribute_uint32(
+        'unix::mode', 0o600, Gio.FileQueryInfoFlags.NONE, null);
+
+    const targetFile = Gio.File.new_for_path(CREDENTIALS_PATH);
+    tmpFile.move(targetFile, Gio.FileCopyFlags.OVERWRITE, null, null);
+}
+
+// True when the own store holds an access token for the given provider key
+// that has not expired yet (used for the "Connected"/"Connect" row label;
+// the collector does its own, independent expiry+refresh check).
+function hasValidToken(storeKey) {
+    const entry = readCredentialStore()[storeKey];
+
+    return !!(entry && typeof entry.access_token === 'string'
+        && entry.access_token.length > 0);
+}
+
+// Row subtitle for a given own-store provider key: "Connected (<plan>)" when
+// the entry carries a plan (OpenAI: plus/team/…), plain "Connected" when it
+// has a token but no plan (Gemini/Claude), or "Not connected".
+function accountSubtitle(storeKey) {
+    const entry = readCredentialStore()[storeKey];
+
+    if (!entry || typeof entry.access_token !== 'string' || entry.access_token.length === 0)
+        return 'Not connected';
+
+    return entry.plan ? `Connected (${entry.plan})` : 'Connected';
+}
+
+// --- Generic OAuth (PKCE + loopback redirect) -----------------------------
+//
+// Shared by all "own login" providers. Re-uses each CLI's public OAuth
+// client id (+ secret, where the provider requires one) — see ADR 0002 for
+// why that is the only feasible option for these unofficial,
+// non-registrable endpoints.
+
+// The gemini-cli OAuth client pair (id + secret) is NOT hardcoded — it is
+// read from oauth-clients.json in the extension root (gitignored; see
+// oauth-clients.example.json). prefs.js sits in the extension root, so the
+// file is resolved relative to this module's URL. Returns {clientId,
+// clientSecret} or null when the file is missing/invalid.
+function loadGeminiClient() {
+    try {
+        const here = Gio.File.new_for_uri(import.meta.url).get_parent();
+        const file = here.get_child('oauth-clients.json');
+        const [ok, bytes] = file.load_contents(null);
+
+        if (!ok)
+            return null;
+
+        const parsed = JSON.parse(new TextDecoder('utf-8').decode(bytes));
+        const g = parsed && parsed.gemini;
+
+        if (g && typeof g.client_id === 'string' && typeof g.client_secret === 'string'
+            && g.client_id.length > 0 && g.client_secret.length > 0)
+            return {clientId: g.client_id, clientSecret: g.client_secret};
+    } catch (e) {
+        // fall through
+    }
+
+    return null;
+}
+
+const GEMINI_AUTH_URL = 'https://accounts.google.com/o/oauth2/v2/auth';
+const GEMINI_TOKEN_URL = 'https://oauth2.googleapis.com/token';
+const GEMINI_SCOPES = [
+    'openid',
+    'https://www.googleapis.com/auth/cloud-platform',
+    'https://www.googleapis.com/auth/userinfo.email',
+    'https://www.googleapis.com/auth/userinfo.profile',
+].join(' ');
+
+// Public claude-code OAuth client (PKCE, no client_secret) — verified
+// directly from the claude CLI binary.
+const CLAUDE_CLIENT_ID = '9d1c250a-e61b-44d9-88ed-5944d1962f5e';
+const CLAUDE_AUTH_URL = 'https://platform.claude.com/oauth/authorize';
+const CLAUDE_TOKEN_URL = 'https://platform.claude.com/v1/oauth/token';
+const CLAUDE_SCOPES = 'user:file_upload user:inference user:mcp_servers user:profile user:sessions:claude_code';
+// Loopback redirect_uri the claude-code client expects. Verified from the
+// claude CLI binary: it uses `http://localhost:<ephemeralPort>/callback`
+// (server.listen(0, "127.0.0.1"), path "/callback"). The "/oauth/callback"
+// string in the binary belongs to the separate enterprise/OIDC flow.
+const CLAUDE_REDIRECT_PATH = '/callback';
+const CLAUDE_PORTS = [0];
+
+// Public Codex-CLI OAuth client (PKCE, no client_secret) — verified directly
+// from Codex JWTs and the opencode binary.
+const OPENAI_CLIENT_ID = 'app_EMoamEEZ73f0CkXaXp7hrann';
+const OPENAI_AUTH_URL = 'https://auth.openai.com/oauth/authorize';
+const OPENAI_TOKEN_URL = 'https://auth.openai.com/oauth/token';
+const OPENAI_SCOPES = 'openid profile email offline_access';
+// The Codex-CLI client only accepts this exact redirect_uri — fixed port
+// 1455, fixed path. Unlike Gemini/Claude there is no fallback port list.
+const OPENAI_REDIRECT_PATH = '/auth/callback';
+const OPENAI_PORTS = [1455];
+const OPENAI_PORT_IN_USE_MESSAGE = 'port 1455 in use — close Codex/other app';
+
+const OAUTH_TIMEOUT_SECONDS = 180;
+
+// RFC 7636 PKCE code_verifier: two random UUIDs (dashes stripped) glued
+// together, giving a 64-char string well within the allowed 43-128 range.
+function generatePkceVerifier() {
+    return (GLib.uuid_string_random() + GLib.uuid_string_random())
+        .replace(/-/g, '');
+}
+
+// Hex string (as returned by GLib.compute_checksum_for_string) -> raw bytes.
+function bytesFromHex(hex) {
+    const length = hex.length / 2;
+    const bytes = new Uint8Array(length);
+
+    for (let i = 0; i < length; i++)
+        bytes[i] = parseInt(hex.substr(i * 2, 2), 16);
+
+    return bytes;
+}
+
+// base64 -> base64url (RFC 4648 §5): '+' -> '-', '/' -> '_', no padding.
+function base64UrlEncode(bytes) {
+    return GLib.base64_encode(bytes)
+        .replace(/\+/g, '-')
+        .replace(/\//g, '_')
+        .replace(/=+$/, '');
+}
+
+// code_verifier -> code_challenge (S256): sha256(verifier) as base64url.
+function pkceChallengeFromVerifier(verifier) {
+    const hex = GLib.compute_checksum_for_string(
+        GLib.ChecksumType.SHA256, verifier, -1);
+
+    return base64UrlEncode(bytesFromHex(hex));
+}
+
+// base64url -> UTF-8 text (inverse of base64UrlEncode, plus '=' padding).
+function base64UrlDecodeToText(base64url) {
+    const base64 = base64url.replace(/-/g, '+').replace(/_/g, '/');
+    const padded = base64 + '='.repeat((4 - base64.length % 4) % 4);
+    const bytes = GLib.base64_decode(padded);
+
+    return new TextDecoder('utf-8').decode(bytes);
+}
+
+// Decode a JWT's middle segment (payload) without any signature
+// verification — we only ever read claims out of a token the issuer (here:
+// OpenAI) just handed back to us over TLS, never an externally-supplied
+// token. Returns null on any parse failure; never throws.
+function decodeJwtPayload(token) {
+    if (typeof token !== 'string')
+        return null;
+
+    const parts = token.split('.');
+
+    if (parts.length < 2)
+        return null;
+
+    try {
+        return JSON.parse(base64UrlDecodeToText(parts[1]));
+    } catch (e) {
+        return null;
+    }
+}
+
+function formEncode(params) {
+    return Object.entries(params)
+        .map(([key, value]) =>
+            `${encodeURIComponent(key)}=${encodeURIComponent(value)}`)
+        .join('&');
+}
+
+function buildAuthUrl({authUrl, clientId, redirectUri, scopes, codeChallenge, state, extraParams = {}}) {
+    const query = formEncode({
+        client_id: clientId,
+        redirect_uri: redirectUri,
+        response_type: 'code',
+        scope: scopes,
+        code_challenge: codeChallenge,
+        code_challenge_method: 'S256',
+        state,
+        ...extraParams,
+    });
+
+    return `${authUrl}?${query}`;
+}
+
+// POSTs the authorization code (or a refresh token) to the given token
+// endpoint and returns the parsed JSON response. Throws with a short,
+// tokenless message on any transport/HTTP-level failure.
+//
+// bodyFormat selects the request encoding: 'json' sends
+// JSON.stringify(params) with Content-Type application/json (required by
+// Anthropic's token endpoint — verified from the claude CLI binary), while
+// the default 'form' keeps the previous application/x-www-form-urlencoded
+// behaviour (required by Google's token endpoint). Response parsing (JSON)
+// is identical for both.
+function requestToken(session, tokenUrl, params, bodyFormat) {
+    return new Promise((resolve, reject) => {
+        const message = Soup.Message.new('POST', tokenUrl);
+
+        const contentType = bodyFormat === 'json'
+            ? 'application/json' : 'application/x-www-form-urlencoded';
+        const encoded = bodyFormat === 'json'
+            ? JSON.stringify(params) : formEncode(params);
+        const body = new TextEncoder().encode(encoded);
+
+        message.set_request_body_from_bytes(
+            contentType, new GLib.Bytes(body));
+
+        session.send_and_read_async(
+            message, GLib.PRIORITY_DEFAULT, null, (source, result) => {
+                let bytes;
+
+                try {
+                    bytes = source.send_and_read_finish(result);
+                } catch (e) {
+                    reject(new Error('token request failed (network error)'));
+                    return;
+                }
+
+                const status = message.get_status();
+                const text = new TextDecoder('utf-8').decode(bytes.get_data());
+
+                let payload;
+
+                try {
+                    payload = JSON.parse(text);
+                } catch (e) {
+                    reject(new Error(`token request failed (HTTP ${status})`));
+                    return;
+                }
+
+                if (status !== Soup.Status.OK || !payload
+                    || typeof payload.access_token !== 'string') {
+                    // Error shape differs per provider: Google returns
+                    // {error: "...", error_description: "..."} (strings),
+                    // Anthropic returns {error: {type, message}} (object).
+                    const err = payload?.error;
+                    let detail;
+
+                    if (err && typeof err === 'object')
+                        detail = err.message ?? err.type ?? `HTTP ${status}`;
+                    else
+                        detail = payload?.error_description ?? err ?? `HTTP ${status}`;
+
+                    reject(new Error(`token request failed: ${detail}`));
+                    return;
+                }
+
+                resolve(payload);
+            });
+    });
+}
+
+// Runs a full interactive OAuth login: PKCE + a one-shot loopback HTTP
+// listener for the redirect + browser launch + code-for-token exchange.
+// Resolves with {access_token, refresh_token, expires} on success. Always
+// closes the loopback server, even on error/timeout/cancellation.
+//
+// ports is tried in order — listen_local() is attempted for each until one
+// succeeds (wrapped individually in try/catch), and the first free port
+// wins. Gemini passes a single ephemeral port ([0]); Claude's redirect_uri
+// must match one of a small fixed set, so it passes [3000, 4000, 8000].
+//
+// clientSecret is optional: pass null/undefined for public PKCE-only
+// clients (Claude) — it is then simply omitted from the token request.
+function connectOAuth(window, {
+    authUrl, tokenUrl, clientId, clientSecret, scopes,
+    redirectPath, ports, extraAuthParams, tokenBodyFormat,
+    portInUseMessage, includeStateInTokenRequest = false,
+}) {
+    return new Promise((resolve, reject) => {
+        const codeVerifier = generatePkceVerifier();
+        const codeChallenge = pkceChallengeFromVerifier(codeVerifier);
+        const state = GLib.uuid_string_random();
+
+        const server = new Soup.Server();
+        let bound = false;
+
+        for (const port of ports) {
+            try {
+                server.listen_local(port, Soup.ServerListenOptions.IPV4_ONLY);
+                bound = true;
+                break;
+            } catch (e) {
+                // Port unavailable — try the next one in the list.
+            }
+        }
+
+        if (!bound) {
+            reject(new Error(portInUseMessage || 'could not start local OAuth listener'));
+            return;
+        }
+
+        const boundPort = server.get_uris()[0].get_port();
+        const redirectUri = `http://localhost:${boundPort}${redirectPath}`;
+
+        let settled = false;
+        let timeoutId = 0;
+
+        const finish = (result, error) => {
+            if (settled)
+                return;
+
+            settled = true;
+
+            if (timeoutId) {
+                GLib.source_remove(timeoutId);
+                timeoutId = 0;
+            }
+
+            try {
+                server.disconnect();
+            } catch (e) {
+                // Best-effort; the server may already be torn down.
+            }
+
+            if (error)
+                reject(error);
+            else
+                resolve(result);
+        };
+
+        server.add_handler(redirectPath, (srv, message, path, query) => {
+            message.set_status(200, null);
+            message.get_response_headers().append(
+                'Content-Type', 'text/html; charset=utf-8');
+            message.get_response_body().append(new TextEncoder().encode(
+                '<html><body>You can close this window.</body></html>'));
+
+            if (settled)
+                return;
+
+            const code = query ? query.code : null;
+            const receivedState = query ? query.state : null;
+
+            if (!code || receivedState !== state) {
+                finish(null, new Error('OAuth callback missing code, or state mismatch'));
+                return;
+            }
+
+            const session = new Soup.Session();
+
+            const tokenParams = {
+                code,
+                client_id: clientId,
+                code_verifier: codeVerifier,
+                grant_type: 'authorization_code',
+                redirect_uri: redirectUri,
+            };
+
+            // Anthropic's token endpoint requires the same OAuth state in
+            // the JSON exchange body. Other providers only use it in the
+            // authorize request and callback, so keep this opt-in.
+            if (includeStateInTokenRequest)
+                tokenParams.state = state;
+
+            if (clientSecret)
+                tokenParams.client_secret = clientSecret;
+
+            requestToken(session, tokenUrl, tokenParams, tokenBodyFormat).then(payload => {
+                finish({
+                    access_token: payload.access_token,
+                    refresh_token: payload.refresh_token,
+                    expires: Date.now() + payload.expires_in * 1000,
+                }, null);
+            }).catch(err => finish(null, err));
+        });
+
+        timeoutId = GLib.timeout_add_seconds(
+            GLib.PRIORITY_DEFAULT, OAUTH_TIMEOUT_SECONDS, () => {
+                timeoutId = 0;
+                finish(null, new Error('timed out waiting for sign-in'));
+                return GLib.SOURCE_REMOVE;
+            });
+
+        const fullAuthUrl = buildAuthUrl({
+            authUrl, clientId, redirectUri, scopes, codeChallenge, state,
+            extraParams: extraAuthParams || {},
+        });
+
+        try {
+            Gtk.show_uri(window, fullAuthUrl, Gdk.CURRENT_TIME);
+        } catch (e) {
+            finish(null, new Error('could not open browser for sign-in'));
+        }
+    });
+}
+
+// Gemini: ephemeral loopback port, redirect at '/', client_secret required
+// (confidential client), plus the offline/consent params gemini-cli sends.
+// The client id/secret come from oauth-clients.json (not hardcoded).
+function connectGemini(window) {
+    const client = loadGeminiClient();
+
+    if (!client) {
+        return Promise.reject(new Error(
+            'missing oauth-clients.json — copy oauth-clients.example.json and fill it in'));
+    }
+
+    return connectOAuth(window, {
+        authUrl: GEMINI_AUTH_URL,
+        tokenUrl: GEMINI_TOKEN_URL,
+        clientId: client.clientId,
+        clientSecret: client.clientSecret,
+        scopes: GEMINI_SCOPES,
+        redirectPath: '/',
+        ports: [0],
+        extraAuthParams: {access_type: 'offline', prompt: 'consent'},
+        tokenBodyFormat: 'form',
+    });
+}
+
+// Claude: ephemeral loopback port, redirect at '/callback', public PKCE
+// client (no client_secret). Anthropic additionally requires `code=true`
+// during authorization and the original OAuth state in the JSON token body.
+function connectClaude(window) {
+    return connectOAuth(window, {
+        authUrl: CLAUDE_AUTH_URL,
+        tokenUrl: CLAUDE_TOKEN_URL,
+        clientId: CLAUDE_CLIENT_ID,
+        clientSecret: null,
+        scopes: CLAUDE_SCOPES,
+        redirectPath: CLAUDE_REDIRECT_PATH,
+        ports: CLAUDE_PORTS,
+        extraAuthParams: {code: 'true'},
+        tokenBodyFormat: 'json',
+        includeStateInTokenRequest: true,
+    });
+}
+
+// OpenAI: fixed port 1455 (the Codex-CLI client only accepts this
+// redirect_uri, no fallback list), public PKCE client (no client_secret),
+// plus id_token_add_organizations=true (otherwise the account claim is
+// missing from the token). The same flow serves both accounts ("privat"/
+// "firma") — storeKey selects which credentials.json entry the caller
+// writes the result to; this function itself is store-agnostic and just
+// resolves with the token payload plus the accountId/plan extracted from
+// the access_token JWT (claim "https://api.openai.com/auth").
+function connectOpenAi(window, storeKey) {
+    return connectOAuth(window, {
+        authUrl: OPENAI_AUTH_URL,
+        tokenUrl: OPENAI_TOKEN_URL,
+        clientId: OPENAI_CLIENT_ID,
+        clientSecret: null,
+        scopes: OPENAI_SCOPES,
+        redirectPath: OPENAI_REDIRECT_PATH,
+        ports: OPENAI_PORTS,
+        extraAuthParams: {id_token_add_organizations: 'true'},
+        tokenBodyFormat: 'form',
+        portInUseMessage: OPENAI_PORT_IN_USE_MESSAGE,
+    }).then(tokens => {
+        const claims = decodeJwtPayload(tokens.access_token);
+        const authClaims = claims && claims['https://api.openai.com/auth'];
+
+        return {
+            access_token: tokens.access_token,
+            refresh_token: tokens.refresh_token,
+            expires: tokens.expires,
+            accountId: authClaims && typeof authClaims.chatgpt_account_id === 'string'
+                ? authClaims.chatgpt_account_id : null,
+            plan: authClaims && typeof authClaims.chatgpt_plan_type === 'string'
+                ? authClaims.chatgpt_plan_type : null,
+        };
+    });
+}
+
+export default class AiUsagePanelPreferences extends ExtensionPreferences {
+    fillPreferencesWindow(window) {
+        const settings = this.getSettings();
+
+        const page = new Adw.PreferencesPage();
+
+        const refreshGroup = new Adw.PreferencesGroup({title: 'Refresh'});
+
+        const adjustment = new Gtk.Adjustment({
+            lower: 60,
+            upper: 3600,
+            step_increment: 60,
+            value: settings.get_int('refresh-interval'),
+        });
+
+        const refreshRow = new Adw.SpinRow({
+            title: 'Refresh interval (seconds)',
+            adjustment,
+        });
+
+        settings.bind(
+            'refresh-interval', refreshRow, 'value',
+            Gio.SettingsBindFlags.DEFAULT);
+
+        refreshGroup.add(refreshRow);
+        page.add(refreshGroup);
+
+        const providersGroup = new Adw.PreferencesGroup({title: 'Providers'});
+
+        for (const provider of PROVIDERS) {
+            const row = new Adw.SwitchRow({title: provider.title});
+
+            settings.bind(
+                provider.key, row, 'active',
+                Gio.SettingsBindFlags.DEFAULT);
+
+            providersGroup.add(row);
+        }
+
+        page.add(providersGroup);
+
+        const accountsGroup = new Adw.PreferencesGroup({title: 'Accounts (own login)'});
+
+        // Wires up one "Connect"/"Reconnect" ActionRow for a given own-store
+        // provider key. connectFn is one of the connect*(window) functions
+        // above; its rejections never include token material, only short
+        // status messages, so they are safe to show directly.
+        const addAccountRow = (title, storeKey, connectFn) => {
+            const row = new Adw.ActionRow({
+                title,
+                subtitle: accountSubtitle(storeKey),
+            });
+
+            const button = new Gtk.Button({
+                label: hasValidToken(storeKey) ? 'Reconnect' : 'Connect',
+                valign: Gtk.Align.CENTER,
+            });
+
+            button.connect('clicked', () => {
+                button.sensitive = false;
+                row.subtitle = 'Connecting… (browser window opened)';
+
+                connectFn(window).then(tokens => {
+                    const store = readCredentialStore();
+                    store[storeKey] = tokens;
+                    writeCredentialStore(store);
+
+                    row.subtitle = accountSubtitle(storeKey);
+                    button.label = 'Reconnect';
+                }).catch(e => {
+                    row.subtitle = `Error: ${e.message}`;
+                    button.label = hasValidToken(storeKey) ? 'Reconnect' : 'Connect';
+                }).finally(() => {
+                    button.sensitive = true;
+                });
+            });
+
+            row.add_suffix(button);
+            row.activatable_widget = button;
+            accountsGroup.add(row);
+        };
+
+        addAccountRow('Gemini', 'gemini', connectGemini);
+        addAccountRow('Claude', 'claude', connectClaude);
+        addAccountRow('OpenAI (privat)', 'openai:privat', w => connectOpenAi(w, 'openai:privat'));
+        addAccountRow('OpenAI (firma)', 'openai:firma', w => connectOpenAi(w, 'openai:firma'));
+
+        // Z.ai: a single API key rather than an OAuth login, stored as
+        // {key} under the "zai" own-store entry (ADR 0002, Slice 10d).
+        // The password field is intentionally never pre-filled with the
+        // existing secret — only a saved/not-configured status is shown,
+        // and the key itself is never logged or displayed anywhere.
+        const zaiHasKey = () => {
+            const entry = readCredentialStore().zai;
+
+            return !!(entry && typeof entry.key === 'string' && entry.key.length > 0);
+        };
+
+        const zaiRow = new Adw.ActionRow({
+            title: 'Z.ai',
+            subtitle: zaiHasKey() ? 'API key saved' : 'Not configured',
+        });
+
+        const zaiEntry = new Gtk.PasswordEntry({
+            placeholder_text: 'Paste API key…',
+            show_peek_icon: true,
+            valign: Gtk.Align.CENTER,
+            hexpand: true,
+        });
+
+        const zaiSaveButton = new Gtk.Button({
+            label: 'Save',
+            valign: Gtk.Align.CENTER,
+        });
+
+        const zaiRemoveButton = new Gtk.Button({
+            label: 'Remove',
+            valign: Gtk.Align.CENTER,
+            sensitive: zaiHasKey(),
+        });
+        zaiRemoveButton.add_css_class('destructive-action');
+
+        const zaiRefreshStatus = () => {
+            zaiRow.subtitle = zaiHasKey() ? 'API key saved' : 'Not configured';
+            zaiRemoveButton.sensitive = zaiHasKey();
+        };
+
+        zaiSaveButton.connect('clicked', () => {
+            const key = zaiEntry.get_text().trim();
+
+            // An empty submission must never wipe an existing key — just
+            // re-state the current status so the user understands nothing
+            // happened.
+            if (key.length === 0) {
+                zaiRow.subtitle = zaiHasKey()
+                    ? 'API key saved (enter a new key to replace it)'
+                    : 'Not configured (enter a key first)';
+                return;
+            }
+
+            try {
+                const store = readCredentialStore();
+                store.zai = {key};
+                writeCredentialStore(store);
+                zaiEntry.set_text('');
+                zaiRefreshStatus();
+            } catch (e) {
+                zaiRow.subtitle = 'Error: could not save key';
+            }
+        });
+
+        zaiRemoveButton.connect('clicked', () => {
+            try {
+                const store = readCredentialStore();
+                delete store.zai;
+                writeCredentialStore(store);
+                zaiEntry.set_text('');
+                zaiRefreshStatus();
+            } catch (e) {
+                zaiRow.subtitle = 'Error: could not remove key';
+            }
+        });
+
+        zaiRow.add_suffix(zaiEntry);
+        zaiRow.add_suffix(zaiSaveButton);
+        zaiRow.add_suffix(zaiRemoveButton);
+        accountsGroup.add(zaiRow);
+
+        page.add(accountsGroup);
+
+        const goLimitsGroup = new Adw.PreferencesGroup({title: 'opencode go limits'});
+
+        for (const limit of GO_LIMITS) {
+            const limitAdjustment = new Gtk.Adjustment({
+                lower: 1,
+                upper: 500,
+                step_increment: 1,
+                value: settings.get_int(limit.key),
+            });
+
+            const limitRow = new Adw.SpinRow({
+                title: limit.title,
+                adjustment: limitAdjustment,
+            });
+
+            settings.bind(
+                limit.key, limitRow, 'value',
+                Gio.SettingsBindFlags.DEFAULT);
+
+            goLimitsGroup.add(limitRow);
+        }
+
+        page.add(goLimitsGroup);
+
+        window.add(page);
+    }
+}

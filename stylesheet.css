@@ -1,0 +1,86 @@
+.ai-usage-panel-menu-item {
+    padding: 6px 8px;
+}
+
+/* Top-panel: up to 5 [provider icon][percent] pairs (flat layout). */
+.ai-usage-panelbox {
+    spacing: 2px;
+}
+
+.ai-usage-panel-percent {
+    /* Explicit color so the number is always visible in the panel; the
+       warn/critical classes override it. min-width keeps the full "100%"
+       from being clipped/ellipsized in the panel. */
+    color: #ffffff;
+    min-width: 34px;
+    padding-right: 6px;
+}
+
+/* Wider popup so the per-window bars have room (applied to the menu box). */
+.ai-usage-menu {
+    min-width: 440px;
+}
+
+.ai-usage-provider {
+    padding: 2px 0;
+    spacing: 2px;
+}
+
+.ai-usage-title-row {
+    spacing: 8px;
+}
+
+.ai-usage-title-icon {
+    icon-size: 16px;
+}
+
+.ai-usage-name {
+    font-weight: bold;
+}
+
+.ai-usage-window {
+    /* One bucket = the label/bar/percent row plus the reset line below it. */
+    spacing: 1px;
+    padding: 2px 0;
+}
+
+.ai-usage-window-row {
+    spacing: 8px;
+}
+
+.ai-usage-window-label {
+    /* Fixed-width left column so every per-window bar starts at the same x
+       and all bars share the same total width. Wide enough for the longest
+       spelled-out label ("24 Stunden"). */
+    min-width: 96px;
+    opacity: 0.6;
+}
+
+.ai-usage-reset {
+    /* Reset time + countdown, shown directly below the bar. Indented to line
+       up with the bar (label column width + row spacing) and dimmed. */
+    padding-left: 104px;
+    font-size: 0.85em;
+    opacity: 0.55;
+}
+
+.ai-usage-error {
+    color: #e01b24;
+}
+
+.ai-usage-dim {
+    opacity: 0.6;
+}
+
+.ai-usage-warn {
+    color: #e5a50a;
+}
+
+.ai-usage-critical {
+    color: #e01b24;
+}
+
+/* The bar itself is drawn with Cairo (see extension.js _buildBar()); this
+   class exists only as a style hook (currently empty on purpose). */
+.ai-usage-bar {
+}

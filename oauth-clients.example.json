@@ -1,0 +1,6 @@
+{
+  "gemini": {
+    "client_id": "YOUR_GEMINI_CLI_CLIENT_ID.apps.googleusercontent.com",
+    "client_secret": "YOUR_GEMINI_CLI_CLIENT_SECRET"
+  }
+}

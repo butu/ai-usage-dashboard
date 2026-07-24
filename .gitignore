@@ -1,0 +1,6 @@
+# Local OAuth client config (contains the gemini-cli client secret).
+# Copy oauth-clients.example.json -> oauth-clients.json and fill it in.
+oauth-clients.json
+
+# Editor/IDE
+.idea/

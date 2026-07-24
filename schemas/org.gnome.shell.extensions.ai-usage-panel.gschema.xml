@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <schema id="org.gnome.shell.extensions.ai-usage-panel"
+          path="/org/gnome/shell/extensions/ai-usage-panel/">
+    <key name="refresh-interval" type="i">
+      <default>300</default>
+      <summary>Refresh interval in seconds</summary>
+      <description>How often the collector is run to refresh provider usage data, in seconds.</description>
+    </key>
+    <key name="provider-claude" type="b">
+      <default>true</default>
+      <summary>Enable Claude provider</summary>
+      <description>Whether the Claude provider is included when collecting usage data.</description>
+    </key>
+    <key name="provider-gemini" type="b">
+      <default>true</default>
+      <summary>Enable Gemini provider</summary>
+      <description>Whether the Gemini provider is included when collecting usage data.</description>
+    </key>
+    <key name="provider-openai-privat" type="b">
+      <default>true</default>
+      <summary>Enable OpenAI (privat) provider</summary>
+      <description>Whether the OpenAI (privat) account provider is included when collecting usage data.</description>
+    </key>
+    <key name="provider-openai-firma" type="b">
+      <default>true</default>
+      <summary>Enable OpenAI (firma) provider</summary>
+      <description>Whether the OpenAI (firma) account provider is included when collecting usage data.</description>
+    </key>
+    <key name="provider-zai" type="b">
+      <default>true</default>
+      <summary>Enable Z.ai provider</summary>
+      <description>Whether the Z.ai provider is included when collecting usage data.</description>
+    </key>
+    <key name="provider-opencode-go" type="b">
+      <default>true</default>
+      <summary>Enable opencode go provider</summary>
+      <description>Whether the opencode go provider is included when collecting usage data.</description>
+    </key>
+    <key name="go-limit-5h" type="i">
+      <default>12</default>
+      <summary>opencode go 5h limit in $</summary>
+      <description>The opencode go 5-hour spend limit in USD, used to compute usage percentage.</description>
+    </key>
+    <key name="go-limit-7d" type="i">
+      <default>30</default>
+      <summary>opencode go weekly limit in $</summary>
+      <description>The opencode go 7-day spend limit in USD, used to compute usage percentage.</description>
+    </key>
+    <key name="go-limit-30d" type="i">
+      <default>60</default>
+      <summary>opencode go monthly limit in $</summary>
+      <description>The opencode go 30-day spend limit in USD, used to compute usage percentage.</description>
+    </key>
+  </schema>
+</schemalist>
