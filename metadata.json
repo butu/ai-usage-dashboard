@@ -2,7 +2,7 @@
     "uuid": "ai-usage-panel@jakob.local",
     "name": "AI Usage Panel",
     "description": "Shows quota usage of multiple AI accounts (Claude, Gemini, OpenAI, Z.ai, opencode go) in the top panel.",
-    "version": 1,
+    "version": 2,
     "shell-version": ["46"],
     "settings-schema": "org.gnome.shell.extensions.ai-usage-panel"
 }

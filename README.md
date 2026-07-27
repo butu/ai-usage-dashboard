@@ -67,8 +67,13 @@ Accounts verbinden.
 
 In den Einstellungen gibt es pro Account einen **Connect**-Button:
 
-- **Claude** — OAuth-Login (öffnet einen Browser)
-- **Gemini** — OAuth-Login (öffnet einen Browser)
+- **Claude** — OAuth-Login über `claude.ai`. Es öffnet sich ein Browser;
+  nach dem Zustimmen zeigt Anthropic einen **Autorisierungs-Code**, den du
+  in den Dialog der Extension **einfügst** (Copy-Paste). Wichtig: Melde dich
+  mit dem Account an, der dein **Claude-Abo** hat — ein Login über die
+  falsche Organisation liefert kein Kontingent (siehe unten, "Refresh-
+  Intervall und Rate Limits").
+- **Gemini** — OAuth-Login (öffnet einen Browser, automatischer Rücksprung)
 - **OpenAI (privat)** und **OpenAI (firma)** — jeweils ein eigener
   OAuth-Login; beide Accounts sind vollständig unabhängig voneinander
 - **Z.ai** — kein OAuth, sondern ein API-Key-Textfeld zum Einfügen
@@ -127,11 +132,19 @@ Menü-Body ausgeblendet und nur in der Fußzeile mitgezählt.
 
 Das Standard- und empfohlene Refresh-Intervall ist **300 Sekunden (5
 Minuten)**, einstellbar in den Preferences. Ein kürzeres Intervall wird
-nicht empfohlen: insbesondere Claudes Usage-API reagiert bei zu häufigen
-Abfragen mit HTTP 429 (Rate Limit) — in diesem Fall bleibt die Anzeige
-kurzzeitig auf dem letzten bekannten Wert (stale), statt einen Fehler zu
-zeigen. Das ist normales, erwartetes Verhalten bei zu kurzen Intervallen
-und kein Zeichen eines defekten Logins.
+nicht empfohlen, um die Anbieter-APIs nicht unnötig zu belasten. Bei einem
+vorübergehenden API-Fehler bleibt die Anzeige auf dem letzten bekannten
+Wert (**stale**), statt einen Fehler zu zeigen.
+
+Bekommt Claude dauerhaft **HTTP 429** (die Anzeige bleibt dann auf
+"(stale)" bzw. 0 % stehen), liegt das in aller Regel **nicht** am
+Intervall, sondern daran, dass der Login an die **falsche Organisation**
+gebunden ist — z. B. an eine API-/Evaluation-Org ohne Claude-Abo. Deren
+Usage-API liefert kein Kontingent. Abhilfe: In den Einstellungen bei Claude
+**Reconnect** klicken und dabei den Account mit dem Claude-Abo verwenden
+(siehe "Konten verbinden"). Die Extension zeigt in diesem Fall den Hinweis
+*"no quota for the connected organization — reconnect and pick the org with
+your Claude subscription"*.
 
 ## Entwicklung / Smoke-Test
 
