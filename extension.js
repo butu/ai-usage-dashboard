@@ -84,6 +84,7 @@ export default class AiUsagePanelExtension extends Extension {
 
         this._refreshTimeoutId = 0;
         this._killTimeoutId = 0;
+        this._busyRebuildId = 0;
         this._debounceId = 0;
 
         this._monitor = null;
@@ -147,6 +148,11 @@ export default class AiUsagePanelExtension extends Extension {
         if (this._killTimeoutId) {
             GLib.source_remove(this._killTimeoutId);
             this._killTimeoutId = 0;
+        }
+
+        if (this._busyRebuildId) {
+            GLib.source_remove(this._busyRebuildId);
+            this._busyRebuildId = 0;
         }
 
         if (this._monitor) {
@@ -257,6 +263,19 @@ export default class AiUsagePanelExtension extends Extension {
         }
 
         this._collectorProc = proc;
+
+        // Show the busy state on the reload item — but never synchronously:
+        // this path can be reached from that item's own activate handler,
+        // and _rebuildMenu() calls menu.removeAll(), which would destroy the
+        // actor whose event handler is still unwinding. Defer to idle.
+        if (this._busyRebuildId)
+            GLib.source_remove(this._busyRebuildId);
+
+        this._busyRebuildId = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+            this._busyRebuildId = 0;
+            this._rebuildMenu();
+            return GLib.SOURCE_REMOVE;
+        });
 
         this._killTimeoutId = GLib.timeout_add_seconds(
             GLib.PRIORITY_DEFAULT, COLLECTOR_TIMEOUT_SECONDS, () => {
@@ -445,6 +464,29 @@ export default class AiUsagePanelExtension extends Extension {
     // than today (e.g. the 7d/30d/monthly windows, whose reset day is
     // otherwise unknowable from just "HH:MM"), the local date is prefixed,
     // e.g. "27.07. 09:14". Resets still happening today show only "HH:MM".
+    // Like _formatResetTime, but with seconds: this stamps the last collector
+    // run, and two manual refreshes within the same minute must be
+    // distinguishable — otherwise the button looks like it did nothing.
+    _formatUpdatedTime(isoString) {
+        if (!isoString)
+            return '';
+
+        const dateTime = GLib.DateTime.new_from_iso8601(isoString, null);
+
+        if (!dateTime)
+            return '';
+
+        const local = dateTime.to_local();
+        const now = GLib.DateTime.new_now_local();
+
+        const sameDay = local.get_year() === now.get_year()
+            && local.get_day_of_year() === now.get_day_of_year();
+
+        return sameDay
+            ? local.format('%H:%M:%S')
+            : local.format('%d.%m. %H:%M:%S');
+    }
+
     _formatResetTime(isoString) {
         if (!isoString)
             return '';
@@ -790,7 +832,7 @@ export default class AiUsagePanelExtension extends Extension {
             this._indicator.menu.addMenuItem(emptyItem);
         }
 
-        const updatedText = this._formatResetTime(this._state?.generatedAt);
+        const updatedText = this._formatUpdatedTime(this._state?.generatedAt);
 
         if (updatedText) {
             const updatedItem = new PopupMenu.PopupMenuItem(
@@ -802,10 +844,29 @@ export default class AiUsagePanelExtension extends Extension {
             this._indicator.menu.addMenuItem(updatedItem);
         }
 
-        const reloadItem = new PopupMenu.PopupMenuItem('Aktualisieren');
-        reloadItem.connect('activate', () => {
-            this._runCollector();
-        });
+        // Manual refresh. Two deliberate deviations from a plain menu item:
+        //
+        // 1. `activate` is overridden instead of connecting to the 'activate'
+        //    signal, because PopupBaseMenuItem.activate() closes the whole
+        //    menu before emitting. Closing it hides the only feedback there
+        //    is (the "Aktualisiert" line and the refreshed bars), which made
+        //    the button look broken even though it worked. Overriding the
+        //    instance method covers both pointer and keyboard activation.
+        // 2. While a run is in flight the item shows a busy label and goes
+        //    insensitive — _runCollector() ignores re-entrant calls, so
+        //    without this a second click would silently do nothing.
+        const reloadItem = new PopupMenu.PopupMenuItem(
+            this._collectorRunning ? 'Aktualisiere…' : 'Aktualisieren');
+
+        if (this._collectorRunning) {
+            reloadItem.setSensitive(false);
+            reloadItem.label.add_style_class_name('ai-usage-dim');
+        } else {
+            reloadItem.activate = () => {
+                this._runCollector();
+            };
+        }
+
         this._indicator.menu.addMenuItem(reloadItem);
 
         if (authMissingCount > 0) {

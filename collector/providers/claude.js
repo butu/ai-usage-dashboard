@@ -7,34 +7,25 @@ const path = require('path');
 const BaseProvider = require('./base.js');
 
 // Our own, provider-agnostic credential store (ADR 0002 / Slice 10e). This
-// is the primary credential source for this adapter.
+// is the *only* place this adapter ever reads credentials from — no other
+// tool's login state is consulted or required. (The temporary read-only
+// opencode / claude-CLI fallbacks were removed again as intended.)
 const OWN_STORE_DIR = path.join(os.homedir(), '.config', 'ai-usage-panel');
 const OWN_STORE_PATH = path.join(OWN_STORE_DIR, 'credentials.json');
-
-// TEMPORARY read-only fallbacks (re-added on user request 2026-07-24): our
-// own login's token is currently stuck on Anthropic's HTTP 429 rate limit,
-// while the opencode / claude-CLI logins use a different token that still
-// works. When the own-store token fails at the usage API, fall back to
-// these read-only sources so Claude keeps showing fresh data. The own store
-// stays the primary source and is never written by the fallback path — this
-// is meant to be removed again once the own login's 429 clears.
-const OPENCODE_AUTH_PATH = path.join(
-    os.homedir(), '.local', 'share', 'opencode', 'auth.json');
-const CLAUDE_CLI_CREDENTIALS_PATH = path.join(
-    os.homedir(), '.claude', '.credentials.json');
 
 const USAGE_URL = 'https://api.anthropic.com/api/oauth/usage';
 const TOKEN_URL = 'https://platform.claude.com/v1/oauth/token';
 // Public claude-code OAuth client (PKCE, no client_secret) — same client
 // used by prefs.js' own-login flow; see ADR 0002.
 const CLIENT_ID = '9d1c250a-e61b-44d9-88ed-5944d1962f5e';
-const SCOPES = 'user:file_upload user:inference user:mcp_servers user:profile user:sessions:claude_code';
 
 const TOKEN_MARGIN_MS = 60_000;
 
 const NOT_CONNECTED_ERROR = 'not connected — open preferences to connect';
 const LOGIN_EXPIRED_ERROR = 'login expired — reconnect in extension preferences';
 const LOGIN_REFRESH_FAILED_ERROR = 'login refresh failed — reconnect in extension preferences';
+const NO_SUBSCRIPTION_ORG_ERROR =
+    'no quota for the connected organization — reconnect and pick the org with your Claude subscription';
 
 // Read our own credential store (ADR 0002). Returns {} on any error/missing
 // file so callers can treat "no claude entry" uniformly. Never throws.
@@ -78,11 +69,13 @@ function writeOwnStore(store) {
 // Returns {access_token, expires_in} or null on any
 // transport/HTTP/payload failure; never throws.
 async function refreshAccessToken(refreshToken) {
+    // NOTE: no `scope` here. Anthropic's token endpoint rejects a scope
+    // parameter on refresh_token grants with 400 invalid_scope (verified);
+    // the refreshed token keeps the scopes granted at authorization time.
     const body = JSON.stringify({
         grant_type: 'refresh_token',
         refresh_token: refreshToken,
         client_id: CLIENT_ID,
-        scope: SCOPES,
     });
 
     let response;
@@ -175,50 +168,6 @@ function toIsoOrNull(raw) {
     }
 }
 
-// TEMPORARY read-only fallback: opencode's stored anthropic OAuth token.
-// Never writes; returns a valid non-expired access token or null.
-function readOpencodeToken() {
-    let parsed;
-
-    try {
-        parsed = JSON.parse(fs.readFileSync(OPENCODE_AUTH_PATH, 'utf8'));
-    } catch (e) {
-        return null;
-    }
-
-    const entry = parsed && parsed.anthropic;
-
-    if (!entry || entry.type !== 'oauth'
-        || typeof entry.access !== 'string' || entry.access.length === 0)
-        return null;
-
-    if (typeof entry.expires !== 'number' || entry.expires <= Date.now() + TOKEN_MARGIN_MS)
-        return null;
-
-    return entry.access;
-}
-
-// TEMPORARY read-only fallback: the claude CLI's own stored OAuth token.
-function readClaudeCliToken() {
-    let parsed;
-
-    try {
-        parsed = JSON.parse(fs.readFileSync(CLAUDE_CLI_CREDENTIALS_PATH, 'utf8'));
-    } catch (e) {
-        return null;
-    }
-
-    const entry = parsed && parsed.claudeAiOauth;
-
-    if (!entry || typeof entry.accessToken !== 'string' || entry.accessToken.length === 0)
-        return null;
-
-    if (typeof entry.expiresAt !== 'number' || entry.expiresAt <= Date.now() + TOKEN_MARGIN_MS)
-        return null;
-
-    return entry.accessToken;
-}
-
 async function callUsageApi(access) {
     const response = await fetch(USAGE_URL, {
         method: 'GET',
@@ -238,60 +187,47 @@ class ClaudeProvider extends BaseProvider {
     }
 
     async fetch() {
-        // Primary: our own login (own credential store). Then TEMPORARY
-        // read-only fallbacks (opencode -> claude CLI) so a rate-limited or
-        // otherwise failing own token still yields fresh data. The own store
-        // is never overwritten by the fallback path.
+        // Own credential store only — no other tool's login is consulted.
         const resolved = await resolveOwnStoreToken();
 
-        const attempts = [];
-
-        if (resolved.token)
-            attempts.push(resolved.token);
-
-        const opencodeToken = readOpencodeToken();
-
-        if (opencodeToken)
-            attempts.push(opencodeToken);
-
-        const cliToken = readClaudeCliToken();
-
-        if (cliToken)
-            attempts.push(cliToken);
-
-        if (attempts.length === 0)
+        if (!resolved.token)
             return this.errorEntry(resolved.error || NOT_CONNECTED_ERROR);
 
-        let lastError = null;
+        let response;
 
-        for (const token of attempts) {
-            let response;
-
-            try {
-                response = await callUsageApi(token);
-            } catch (e) {
-                lastError = e && e.message ? e.message : String(e);
-                continue;
-            }
-
-            if (response.ok) {
-                let payload;
-
-                try {
-                    payload = await response.json();
-                } catch (e) {
-                    lastError = 'unexpected usage payload';
-                    continue;
-                }
-
-                return this.mapPayload(payload);
-            }
-
-            lastError = response.status === 401
-                ? LOGIN_EXPIRED_ERROR : `usage API HTTP ${response.status}`;
+        try {
+            response = await callUsageApi(resolved.token);
+        } catch (e) {
+            return this.errorEntry(e && e.message ? e.message : String(e));
         }
 
-        return this.errorEntry(lastError || `usage API HTTP error`);
+        if (!response.ok) {
+            if (response.status === 401)
+                return this.errorEntry(LOGIN_EXPIRED_ERROR);
+
+            // A 429 here is almost never a real rate limit: the usage API
+            // answers this way when the token is bound to an organization
+            // without a Claude subscription (e.g. an `api_individual` /
+            // api_evaluation org). Verified by comparing two tokens of the
+            // same account at the same moment — the one bound to the
+            // subscription org returned 200. Say so, otherwise this looks
+            // like a transient hiccup and the panel silently keeps showing
+            // stale numbers.
+            if (response.status === 429)
+                return this.errorEntry(NO_SUBSCRIPTION_ORG_ERROR);
+
+            return this.errorEntry(`usage API HTTP ${response.status}`);
+        }
+
+        let payload;
+
+        try {
+            payload = await response.json();
+        } catch (e) {
+            return this.errorEntry('unexpected usage payload');
+        }
+
+        return this.mapPayload(payload);
     }
 
     mapPayload(payload) {

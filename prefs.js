@@ -139,18 +139,28 @@ const GEMINI_SCOPES = [
     'https://www.googleapis.com/auth/userinfo.profile',
 ].join(' ');
 
-// Public claude-code OAuth client (PKCE, no client_secret) — verified
-// directly from the claude CLI binary.
+// Public claude-code OAuth client (PKCE, no client_secret). These values are
+// an exact replica of the known-good flow shipped in
+// opencode-anthropic-oauth/dist/oauth.js — the ONLY combination we verified
+// end-to-end that yields a token bound to the user's *subscription* org
+// (claude_team) rather than the API-evaluation "Individual Org", which the
+// usage API answers with HTTP 429. Every field below matters:
+//
+//   • authorize on claude.ai (NOT platform.claude.com — that binds the token
+//     to the api_individual org and produces the 429/0% symptom).
+//   • fixed redirect to platform.claude.com/oauth/code/callback, which shows
+//     the user a copy-paste code instead of doing a loopback redirect. Hence
+//     Claude uses its own flow below rather than the generic connectOAuth().
+//   • state MUST equal the PKCE verifier (opencode reuses it verbatim);
+//     a random state gets "Invalid request format".
+//   • token exchange is form-urlencoded with a claude-cli User-Agent.
+//   • scopes include user:profile (part of the known-good set).
 const CLAUDE_CLIENT_ID = '9d1c250a-e61b-44d9-88ed-5944d1962f5e';
-const CLAUDE_AUTH_URL = 'https://platform.claude.com/oauth/authorize';
+const CLAUDE_AUTH_URL = 'https://claude.ai/oauth/authorize';
 const CLAUDE_TOKEN_URL = 'https://platform.claude.com/v1/oauth/token';
-const CLAUDE_SCOPES = 'user:file_upload user:inference user:mcp_servers user:profile user:sessions:claude_code';
-// Loopback redirect_uri the claude-code client expects. Verified from the
-// claude CLI binary: it uses `http://localhost:<ephemeralPort>/callback`
-// (server.listen(0, "127.0.0.1"), path "/callback"). The "/oauth/callback"
-// string in the binary belongs to the separate enterprise/OIDC flow.
-const CLAUDE_REDIRECT_PATH = '/callback';
-const CLAUDE_PORTS = [0];
+const CLAUDE_REDIRECT_URI = 'https://platform.claude.com/oauth/code/callback';
+const CLAUDE_SCOPES = 'user:profile user:inference user:sessions:claude_code user:mcp_servers user:file_upload';
+const CLAUDE_USER_AGENT = 'claude-cli/2.1.81 (external, cli)';
 
 // Public Codex-CLI OAuth client (PKCE, no client_secret) — verified directly
 // from Codex JWTs and the opencode binary.
@@ -478,21 +488,118 @@ function connectGemini(window) {
     });
 }
 
-// Claude: ephemeral loopback port, redirect at '/callback', public PKCE
-// client (no client_secret). Anthropic additionally requires `code=true`
-// during authorization and the original OAuth state in the JSON token body.
+// Small modal asking the user to paste the authorization code Anthropic
+// shows after they approve access. Resolves with the trimmed string, or
+// rejects if the user cancels/closes the dialog. Kept generic in case
+// another copy-paste flow ever needs it.
+function promptForCode(window, {heading, body}) {
+    return new Promise((resolve, reject) => {
+        const dialog = new Adw.MessageDialog({
+            transient_for: window,
+            modal: true,
+            heading,
+            body,
+        });
+
+        const entry = new Gtk.Entry({
+            placeholder_text: 'Paste code here…',
+            hexpand: true,
+            margin_top: 6,
+            margin_bottom: 6,
+            margin_start: 12,
+            margin_end: 12,
+        });
+        dialog.set_extra_child(entry);
+
+        dialog.add_response('cancel', 'Cancel');
+        dialog.add_response('ok', 'Connect');
+        dialog.set_response_appearance('ok', Adw.ResponseAppearance.SUGGESTED);
+        dialog.set_default_response('ok');
+        dialog.set_close_response('cancel');
+
+        // Enter in the entry activates the default (Connect) response.
+        entry.connect('activate', () => dialog.response('ok'));
+
+        dialog.connect('response', (dlg, response) => {
+            const code = entry.get_text().trim();
+            dlg.destroy();
+
+            if (response === 'ok' && code.length > 0)
+                resolve(code);
+            else
+                reject(new Error('sign-in cancelled'));
+        });
+
+        dialog.present();
+    });
+}
+
+// Claude: an exact replica of the opencode-anthropic-oauth flow (see the
+// CLAUDE_* constants). Unlike the other providers this does NOT use the
+// generic loopback connectOAuth() — the working flow authorizes on claude.ai
+// with a fixed redirect that presents the user a copy-paste code, and binds
+// the token to the subscription org. Resolves with the same
+// {access_token, refresh_token, expires} shape connectOAuth() produces, so
+// addAccountRow() stores it identically.
 function connectClaude(window) {
-    return connectOAuth(window, {
-        authUrl: CLAUDE_AUTH_URL,
-        tokenUrl: CLAUDE_TOKEN_URL,
-        clientId: CLAUDE_CLIENT_ID,
-        clientSecret: null,
-        scopes: CLAUDE_SCOPES,
-        redirectPath: CLAUDE_REDIRECT_PATH,
-        ports: CLAUDE_PORTS,
-        extraAuthParams: {code: 'true'},
-        tokenBodyFormat: 'json',
-        includeStateInTokenRequest: true,
+    return new Promise((resolve, reject) => {
+        const codeVerifier = generatePkceVerifier();
+        const codeChallenge = pkceChallengeFromVerifier(codeVerifier);
+        // state IS the verifier — a random state is rejected as
+        // "Invalid request format" by this endpoint.
+        const state = codeVerifier;
+
+        const authUrl = buildAuthUrl({
+            authUrl: CLAUDE_AUTH_URL,
+            clientId: CLAUDE_CLIENT_ID,
+            redirectUri: CLAUDE_REDIRECT_URI,
+            scopes: CLAUDE_SCOPES,
+            codeChallenge,
+            state,
+            extraParams: {code: 'true'},
+        });
+
+        try {
+            Gtk.show_uri(window, authUrl, Gdk.CURRENT_TIME);
+        } catch (e) {
+            reject(new Error('could not open browser for sign-in'));
+            return;
+        }
+
+        promptForCode(window, {
+            heading: 'Connect Claude',
+            body: 'Approve access in the browser, then paste the code Anthropic '
+                + 'shows you here. Make sure you are signed in to the account '
+                + 'that has your Claude subscription.',
+        }).then(rawCode => {
+            // Anthropic appends "#<state>" to the code; strip it, exactly
+            // like opencode's parseAuthCode.
+            const hashIndex = rawCode.indexOf('#');
+            const code = (hashIndex >= 0 ? rawCode.slice(0, hashIndex) : rawCode).trim();
+
+            const session = new Soup.Session();
+
+            // The claude-cli User-Agent is part of the known-good request.
+            session.set_user_agent(CLAUDE_USER_AGENT);
+
+            const tokenParams = {
+                grant_type: 'authorization_code',
+                code,
+                code_verifier: codeVerifier,
+                client_id: CLAUDE_CLIENT_ID,
+                redirect_uri: CLAUDE_REDIRECT_URI,
+                state,
+            };
+
+            // form-urlencoded body (NOT json) — matches the working flow.
+            return requestToken(session, CLAUDE_TOKEN_URL, tokenParams, 'form');
+        }).then(payload => {
+            resolve({
+                access_token: payload.access_token,
+                refresh_token: payload.refresh_token,
+                expires: Date.now() + payload.expires_in * 1000,
+            });
+        }).catch(reject);
     });
 }
 
