@@ -7,7 +7,8 @@ const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 
-const {activeProviderNames, mergeStale, parseGoLimits} = require('../collector/collector.js');
+const collector = require('../collector/bin/collector.js');
+const {activeProviderNames, mergeStale, parseGoLimits} = collector;
 const OpencodeGoProvider = require('../collector/providers/opencode-go.js');
 const {resolveDbPath} = require('../collector/src/opencode/usageDb.js');
 const {
@@ -41,12 +42,18 @@ test('selects active known providers and excludes unknown overrides', () => {
     assert.deepEqual(activeProviderNames(config, ['zai', 'unknown', 'claude']), ['zai', 'claude']);
 });
 
+test('legacy collector wrapper re-exports the bin facade', () => {
+    const legacyCollector = require('../collector/collector.js');
+
+    assert.equal(legacyCollector.activeProviderNames, collector.activeProviderNames);
+});
+
 test('reports an unknown single provider without collecting or writing state', () => {
     const fixtureHome = fs.mkdtempSync(path.join(os.tmpdir(), 'ai-usage-panel-home-'));
 
     try {
         const stdout = execFileSync(process.execPath, [
-            'collector/collector.js', '--provider', 'unknown', '--stdout',
+            'collector/bin/collector.js', '--provider', 'unknown', '--stdout',
         ], {
             cwd: path.resolve(__dirname, '..'),
             env: {...process.env, HOME: fixtureHome},

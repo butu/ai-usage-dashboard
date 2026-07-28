@@ -198,6 +198,7 @@ export default class AiUsagePanelExtension extends Extension {
 
         const collectorPath = this.dir
             .get_child('collector')
+            .get_child('bin')
             .get_child('collector.js')
             .get_path();
 

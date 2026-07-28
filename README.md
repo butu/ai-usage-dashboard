@@ -159,6 +159,9 @@ scripts/smoke-nested.sh 60
 Der Parameter (hier `60`) ist die Haltezeit der verschachtelten Session
 in Sekunden.
 
+Für manuelle Collector-Aufrufe ist `collector/bin/collector.js` der primäre
+Einstieg, zum Beispiel `node collector/bin/collector.js --help`.
+
 ## Datenschutz und Sicherheit
 
 - Es werden ausschließlich die Nutzungs-/Quota-Endpunkte der jeweiligen

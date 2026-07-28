@@ -137,11 +137,11 @@ deshalb vor Abschluss des Inkrements korrigiert. Finaler Smoke grün:
   `collector/**/*.js`-Module machen, statt neue Unterordner manuell anzuhängen.
 - [x] 3c: Provider-Registry, Provider-Basis-Interface, opencode-DB-Adapter und
   Fensterlogik aus ihren bisherigen Mischmodulen herauslösen.
-- [ ] 3d: Dünnen Collector-Einstieg unter `collector/bin/collector.js` einführen
+- [x] 3d: Dünnen Collector-Einstieg unter `collector/bin/collector.js` einführen
   und Extension-/README-/Smoke-Referenzen erst danach koordiniert umstellen.
-- [ ] Unit- und Integrations-Tests für Args, Config, Orchestrator, Stale-Merge,
+- [x] Unit- und Integrations-Tests für Args, Config, Orchestrator, Stale-Merge,
   atomaren State-Write und opencode-Fixture-DB ergänzen.
-- [ ] Verifizieren: CLI-Output und State-v1-Verhalten vor/nach dem Schnitt
+- [x] Verifizieren: CLI-Output und State-v1-Verhalten vor/nach dem Schnitt
   (volatile Zeitfelder ausgenommen) sind gleich; Nested-Smoke ist grün.
 
 ### 4. Node-Credential- und HTTP-Seams konsolidieren
