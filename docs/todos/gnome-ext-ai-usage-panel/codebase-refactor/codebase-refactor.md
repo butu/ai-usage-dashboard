@@ -128,13 +128,15 @@ deshalb vor Abschluss des Inkrements korrigiert. Finaler Smoke grün:
 
 ### 3. Collector in tiefe Module schneiden (State v1 unverändert)
 
-- [ ] CLI, Config/Paths, Orchestrator, Clock, State-Store/Stale-Merge und
-  Provider-Registry aus `collector/collector.js` in getrennte Node-Module
-  extrahieren.
-- [ ] Provider-Basis-Interface, opencode-DB-Adapter und Fensterlogik aus ihren
-  bisherigen Mischmodulen herauslösen.
-- [ ] Collector-Einstieg und alle Extension-/README-/Smoke-Referenzen auf den
-  neuen CLI-Pfad umstellen.
+- [x] 3a: Pure CLI-Args, Config/Paths und Clock aus `collector/collector.js`
+  extrahieren; den bestehenden Einstieg als verhaltensgleichen Facade behalten.
+- [x] 3a: Node-Syntax-Gate auf alle neuen `collector/src/**`-Module erweitern.
+- [ ] 3b: Orchestrator sowie State-Store/Stale-Merge in getrennte Node-Module
+  schneiden und mit v1-Fixtures gegen den bisherigen Output absichern.
+- [ ] 3c: Provider-Registry, Provider-Basis-Interface, opencode-DB-Adapter und
+  Fensterlogik aus ihren bisherigen Mischmodulen herauslösen.
+- [ ] 3d: Dünnen Collector-Einstieg unter `collector/bin/collector.js` einführen
+  und Extension-/README-/Smoke-Referenzen erst danach koordiniert umstellen.
 - [ ] Unit- und Integrations-Tests für Args, Config, Orchestrator, Stale-Merge,
   atomaren State-Write und opencode-Fixture-DB ergänzen.
 - [ ] Verifizieren: CLI-Output und State-v1-Verhalten vor/nach dem Schnitt

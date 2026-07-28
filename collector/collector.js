@@ -24,10 +24,11 @@
  */
 
 const fs = require('fs');
-const os = require('os');
-const path = require('path');
 
-const {isoNow} = require('./util.js');
+const {parse, parseGoLimits, usage} = require('./src/cli/args.js');
+const {loadConfig} = require('./src/config.js');
+const {isoNow} = require('./src/clock.js');
+const {resolvePaths} = require('./src/paths.js');
 
 const ClaudeProvider = require('./providers/claude.js');
 const GeminiProvider = require('./providers/gemini.js');
@@ -54,154 +55,8 @@ const REGISTRY = new Map([
 
 const ADAPTER_TIMEOUT_MS = 30000;
 
-const CONFIG_PATH = path.join(
-    os.homedir(), '.config', 'ai-usage-panel', 'config.json');
-const CACHE_DIR = path.join(os.homedir(), '.cache', 'ai-usage-panel');
-const STATE_PATH = path.join(CACHE_DIR, 'state.json');
+const {configPath: CONFIG_PATH, cacheDir: CACHE_DIR, statePath: STATE_PATH} = resolvePaths();
 
-const DEFAULT_PROVIDERS_ENABLED = Object.fromEntries(
-    PROVIDERS.map(provider => [provider.id, true]));
-
-const DEFAULT_CONFIG = {
-    refreshSeconds: 300,
-    nodePath: null,
-    providers: DEFAULT_PROVIDERS_ENABLED,
-};
-
-function printHelp() {
-    process.stdout.write(`ai-usage-panel collector
-
-Usage:
-  node collector.js [--once] [--providers <comma-list>]
-                                           Run enabled adapters, write state.json
-  node collector.js --provider <name> --stdout
-                                           Fetch a single provider, print JSON to stdout, no write
-  node collector.js --help                Show this help
-
-Providers: ${PROVIDERS.map(provider => provider.id).join(', ')}
-
---providers <comma-list>   Override which providers are collected (e.g.
-                           "claude,zai"). Takes precedence over
-                           config.json's "providers" map. This is how the
-                           GNOME extension passes its GSettings provider
-                           toggles; config.json is only a fallback for
-                           standalone invocations without the extension.
-
---go-limits <5h>,<7d>,<30d>
-                           Override the opencode-go spend limits in USD
-                           (e.g. "12,30,60"). This is how the GNOME
-                           extension passes its GSettings go-limit-* values;
-                           if omitted, the opencode-go adapter uses its own
-                           built-in defaults.
-
-Config (optional): ~/.config/ai-usage-panel/config.json
-  { "refreshSeconds": 300, "nodePath": null, "providers": { "claude": true, ... } }
-  (providers is ignored when --providers is given on the command line)
-
-State file: ~/.cache/ai-usage-panel/state.json
-`);
-}
-
-function parseArgs(argv) {
-    const args = {
-        once: true,
-        provider: null,
-        stdout: false,
-        help: false,
-        providers: null,
-        goLimits: undefined,
-    };
-
-    for (let i = 0; i < argv.length; i++) {
-        const arg = argv[i];
-
-        if (arg === '--once') {
-            args.once = true;
-        } else if (arg === '--provider') {
-            i += 1;
-            args.provider = argv[i] ?? null;
-        } else if (arg === '--providers') {
-            i += 1;
-            const raw = argv[i] ?? '';
-            args.providers = raw
-                .split(',')
-                .map(name => name.trim())
-                .filter(name => name.length > 0);
-        } else if (arg === '--go-limits') {
-            i += 1;
-            args.goLimits = parseGoLimits(argv[i] ?? '');
-        } else if (arg === '--stdout') {
-            args.stdout = true;
-        } else if (arg === '--help' || arg === '-h') {
-            args.help = true;
-        }
-    }
-
-    return args;
-}
-
-// Parses "--go-limits <5h>,<7d>,<30d>" into {h5, d7, d30}. Returns undefined
-// when the value is missing or any of the three parts is not a positive
-// number, so callers can safely fall back to adapter defaults.
-function parseGoLimits(raw) {
-    const parts = raw.split(',').map(part => part.trim());
-
-    if (parts.length !== 3)
-        return undefined;
-
-    const [h5, d7, d30] = parts.map(Number);
-
-    if (![h5, d7, d30].every(n => typeof n === 'number' && Number.isFinite(n) && n > 0))
-        return undefined;
-
-    return {h5, d7, d30};
-}
-
-function loadConfig() {
-    let raw;
-
-    try {
-        raw = fs.readFileSync(CONFIG_PATH, 'utf8');
-    } catch (e) {
-        if (e.code !== 'ENOENT') {
-            process.stderr.write(
-                `[ai-usage-collector] warning: could not read config (${e.message}), using defaults\n`);
-        }
-
-        return {
-            refreshSeconds: DEFAULT_CONFIG.refreshSeconds,
-            nodePath: DEFAULT_CONFIG.nodePath,
-            providers: {...DEFAULT_PROVIDERS_ENABLED},
-        };
-    }
-
-    let parsed;
-
-    try {
-        parsed = JSON.parse(raw);
-    } catch (e) {
-        process.stderr.write(
-            `[ai-usage-collector] warning: invalid config JSON (${e.message}), using defaults\n`);
-
-        return {
-            refreshSeconds: DEFAULT_CONFIG.refreshSeconds,
-            nodePath: DEFAULT_CONFIG.nodePath,
-            providers: {...DEFAULT_PROVIDERS_ENABLED},
-        };
-    }
-
-    const providers = {...DEFAULT_PROVIDERS_ENABLED};
-
-    if (parsed && typeof parsed.providers === 'object' && parsed.providers !== null)
-        Object.assign(providers, parsed.providers);
-
-    return {
-        refreshSeconds: typeof parsed?.refreshSeconds === 'number'
-            ? parsed.refreshSeconds : DEFAULT_CONFIG.refreshSeconds,
-        nodePath: typeof parsed?.nodePath === 'string' ? parsed.nodePath : DEFAULT_CONFIG.nodePath,
-        providers,
-    };
-}
 
 function withTimeout(promise, ms, timeoutValue) {
     let timer;
@@ -331,7 +186,7 @@ async function runSingleProvider(name, stdout, opts = {}) {
 }
 
 async function runFullCollection(stdout, argvProviders, opts) {
-    const config = loadConfig();
+    const config = loadConfig(CONFIG_PATH, message => process.stderr.write(message));
     const entries = await collectAll(config, argvProviders, opts);
     const previous = readPreviousState();
     const merged = mergeStale(entries, previous);
@@ -344,10 +199,10 @@ async function runFullCollection(stdout, argvProviders, opts) {
 }
 
 async function main() {
-    const args = parseArgs(process.argv.slice(2));
+    const args = parse(process.argv.slice(2));
 
     if (args.help) {
-        printHelp();
+        process.stdout.write(usage(PROVIDERS.map(provider => provider.id)));
         return;
     }
 
