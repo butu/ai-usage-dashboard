@@ -72,17 +72,17 @@
         {
             "provider": "opencode-go",
             "ok": true,
-            "usedPercent": 99,
-            "detail": "5h $1.3/$6 · 7d $14.9/$15 · 30d $14.9/$30",
-            "resetsAt": "2026-07-24T12:39:00Z",
+            "usedPercent": 51,
+            "detail": "5h $0.5/$12 · 7d $0.5/$30 · 30d $15.3/$30",
+            "resetsAt": "2026-08-01T00:00:00Z",
             "fetchedAt": "2026-07-24T08:00:00Z",
             "error": null,
             "stale": false,
             "note": null,
             "windows": [
-                {"label": "5h", "percent": 22, "used": "$1.3", "limit": "$6", "resetsAt": "2026-07-24T12:39:00Z"},
-                {"label": "7d", "percent": 99, "used": "$14.9", "limit": "$15", "resetsAt": "2026-07-30T09:14:00Z"},
-                {"label": "30d", "percent": 50, "used": "$14.9", "limit": "$30", "resetsAt": "2026-08-18T09:14:00Z"}
+                {"label": "5h", "percent": 4, "used": "$0.5", "limit": "$12", "resetsAt": "2026-07-28T13:24:00Z"},
+                {"label": "7d", "percent": 2, "used": "$0.5", "limit": "$30", "resetsAt": "2026-08-03T00:00:00Z"},
+                {"label": "30d", "percent": 51, "used": "$15.3", "limit": "$30", "resetsAt": "2026-08-01T00:00:00Z"}
             ]
         }
     ]
