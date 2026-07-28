@@ -23,12 +23,13 @@
  * absent or malformed, the adapter falls back to its own defaults.
  */
 
-const fs = require('fs');
-
 const {parse, parseGoLimits, usage} = require('./src/cli/args.js');
 const {loadConfig} = require('./src/config.js');
 const {isoNow} = require('./src/clock.js');
 const {resolvePaths} = require('./src/paths.js');
+const {collectAll: collectEntries, runAdapter} = require('./src/orchestrator.js');
+const {mergeStale} = require('./src/state/merge.js');
+const {readPreviousState, writeStateAtomic} = require('./src/state/store.js');
 
 const ClaudeProvider = require('./providers/claude.js');
 const GeminiProvider = require('./providers/gemini.js');
@@ -53,31 +54,7 @@ const REGISTRY = new Map([
     ['opencode-go', (opts) => new OpencodeGoProvider(opts)],
 ]);
 
-const ADAPTER_TIMEOUT_MS = 30000;
-
-const {configPath: CONFIG_PATH, cacheDir: CACHE_DIR, statePath: STATE_PATH} = resolvePaths();
-
-
-function withTimeout(promise, ms, timeoutValue) {
-    let timer;
-
-    const timeoutPromise = new Promise(resolve => {
-        timer = setTimeout(() => resolve(timeoutValue), ms);
-    });
-
-    return Promise.race([promise, timeoutPromise]).finally(() => {
-        clearTimeout(timer);
-    });
-}
-
-async function runAdapter(adapter) {
-    try {
-        return await withTimeout(
-            adapter.fetch(), ADAPTER_TIMEOUT_MS, adapter.errorEntry('timeout'));
-    } catch (e) {
-        return adapter.errorEntry(e && e.message ? e.message : String(e));
-    }
-}
+const {configPath: CONFIG_PATH, statePath: STATE_PATH} = resolvePaths();
 
 function activeProviderNames(config, argvProviders) {
     if (Array.isArray(argvProviders)) {
@@ -91,71 +68,12 @@ function activeProviderNames(config, argvProviders) {
 
 async function collectAll(config, argvProviders, opts = {}) {
     const names = activeProviderNames(config, argvProviders);
-    const adapters = names.map(name => {
-        const factory = REGISTRY.get(name);
-        return {name, instance: factory(opts)};
+    return collectEntries({
+        registry: REGISTRY,
+        providerIds: names,
+        opts,
+        now: isoNow,
     });
-
-    const settled = await Promise.allSettled(
-        adapters.map(a => runAdapter(a.instance)));
-
-    return adapters.map((a, i) => {
-        const result = settled[i];
-
-        if (result.status === 'fulfilled')
-            return result.value;
-
-        // Should not happen (runAdapter never throws), but stay defensive.
-        return {
-            provider: a.name,
-            ok: false,
-            usedPercent: null,
-            detail: null,
-            resetsAt: null,
-            fetchedAt: isoNow(),
-            error: result.reason?.message ?? String(result.reason),
-            stale: false,
-        };
-    });
-}
-
-function readPreviousState() {
-    try {
-        const raw = fs.readFileSync(STATE_PATH, 'utf8');
-        return JSON.parse(raw);
-    } catch (e) {
-        return null;
-    }
-}
-
-function mergeStale(entries, previousState) {
-    const prevByProvider = new Map();
-
-    if (previousState && Array.isArray(previousState.providers)) {
-        for (const p of previousState.providers) {
-            if (p && typeof p.provider === 'string')
-                prevByProvider.set(p.provider, p);
-        }
-    }
-
-    return entries.map(entry => {
-        if (entry.ok)
-            return entry;
-
-        const prev = prevByProvider.get(entry.provider);
-
-        if (prev && prev.ok)
-            return {...prev, stale: true};
-
-        return entry;
-    });
-}
-
-function writeStateAtomic(state) {
-    fs.mkdirSync(CACHE_DIR, {recursive: true});
-    const tmpPath = `${STATE_PATH}.tmp`;
-    fs.writeFileSync(tmpPath, `${JSON.stringify(state, null, 2)}\n`, 'utf8');
-    fs.renameSync(tmpPath, STATE_PATH);
 }
 
 async function runSingleProvider(name, stdout, opts = {}) {
@@ -188,11 +106,11 @@ async function runSingleProvider(name, stdout, opts = {}) {
 async function runFullCollection(stdout, argvProviders, opts) {
     const config = loadConfig(CONFIG_PATH, message => process.stderr.write(message));
     const entries = await collectAll(config, argvProviders, opts);
-    const previous = readPreviousState();
+    const previous = readPreviousState(STATE_PATH);
     const merged = mergeStale(entries, previous);
     const state = {generatedAt: isoNow(), providers: merged};
 
-    writeStateAtomic(state);
+    writeStateAtomic(STATE_PATH, state);
 
     if (stdout)
         process.stdout.write(`${JSON.stringify(state, null, 2)}\n`);
@@ -223,4 +141,4 @@ if (require.main === module) {
     });
 }
 
-module.exports = {REGISTRY, parseGoLimits, activeProviderNames, mergeStale};
+module.exports = {REGISTRY, parseGoLimits, activeProviderNames, mergeStale, collectAll};

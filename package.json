@@ -8,7 +8,7 @@
   "scripts": {
     "test": "node --test",
     "check:gen": "node tools/check-generated.mjs",
-    "check:node": "node --check collector/collector.js && node --check collector/util.js && node --check collector/providers/*.js && node --check collector/src/*.js && node --check collector/src/cli/*.js && node --check collector/src/generated/*.js",
+    "check:node": "node tools/check-node.mjs",
     "check:gjs": "bash tools/gjs-check.sh",
     "check": "npm run check:gen && npm run check:node && npm run check:gjs && npm test"
   }

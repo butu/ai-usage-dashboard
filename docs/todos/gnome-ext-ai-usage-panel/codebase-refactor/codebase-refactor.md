@@ -131,8 +131,10 @@ deshalb vor Abschluss des Inkrements korrigiert. Finaler Smoke grün:
 - [x] 3a: Pure CLI-Args, Config/Paths und Clock aus `collector/collector.js`
   extrahieren; den bestehenden Einstieg als verhaltensgleichen Facade behalten.
 - [x] 3a: Node-Syntax-Gate auf alle neuen `collector/src/**`-Module erweitern.
-- [ ] 3b: Orchestrator sowie State-Store/Stale-Merge in getrennte Node-Module
+- [x] 3b: Orchestrator sowie State-Store/Stale-Merge in getrennte Node-Module
   schneiden und mit v1-Fixtures gegen den bisherigen Output absichern.
+- [x] 3b: Node-Syntax-Gate rekursiv für aktuelle und künftige
+  `collector/**/*.js`-Module machen, statt neue Unterordner manuell anzuhängen.
 - [ ] 3c: Provider-Registry, Provider-Basis-Interface, opencode-DB-Adapter und
   Fensterlogik aus ihren bisherigen Mischmodulen herauslösen.
 - [ ] 3d: Dünnen Collector-Einstieg unter `collector/bin/collector.js` einführen
