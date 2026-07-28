@@ -217,7 +217,7 @@ class OpencodeGoProvider extends BaseProvider {
             startOfMonthUTC(now), // 30d: 1st of month 00:00 UTC
         ];
 
-        const result = await runQuery(OPENCODE_DB_PATH, starts);
+        const result = await runQuery(dbPath, starts);
 
         if (result.error)
             return this.errorEntry(result.error);

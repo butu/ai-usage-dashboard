@@ -1,0 +1,127 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const {execFileSync, spawnSync} = require('node:child_process');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const test = require('node:test');
+
+const {activeProviderNames, mergeStale, parseGoLimits} = require('../collector/collector.js');
+const OpencodeGoProvider = require('../collector/providers/opencode-go.js');
+
+function pythonBinary() {
+    return ['python3', 'python'].find(bin => {
+        const result = spawnSync(bin, ['-c', 'import sqlite3'], {stdio: 'ignore'});
+        return result.status === 0;
+    });
+}
+
+test('parses valid go limits and rejects malformed values', () => {
+    assert.deepEqual(parseGoLimits('12, 30,60'), {h5: 12, d7: 30, d30: 60});
+
+    for (const value of ['', '12,30', '12,0,60', '12,nope,60', '12,30,Infinity'])
+        assert.equal(parseGoLimits(value), undefined);
+});
+
+test('selects active known providers and excludes unknown overrides', () => {
+    const config = {providers: {claude: false, zai: false}};
+
+    assert.deepEqual(activeProviderNames(config, null), [
+        'gemini', 'openai-privat', 'openai-firma', 'opencode-go',
+    ]);
+    assert.deepEqual(activeProviderNames(config, ['zai', 'unknown', 'claude']), ['zai', 'claude']);
+});
+
+test('reports an unknown single provider without collecting or writing state', () => {
+    const fixtureHome = fs.mkdtempSync(path.join(os.tmpdir(), 'ai-usage-panel-home-'));
+
+    try {
+        const stdout = execFileSync(process.execPath, [
+            'collector/collector.js', '--provider', 'unknown', '--stdout',
+        ], {
+            cwd: path.resolve(__dirname, '..'),
+            env: {...process.env, HOME: fixtureHome},
+            encoding: 'utf8',
+        });
+        const result = JSON.parse(stdout);
+
+        assert.equal(result.providers[0].ok, false);
+        assert.equal(result.providers[0].error, 'unknown provider: unknown');
+        assert.equal(fs.existsSync(path.join(fixtureHome, '.cache')), false);
+    } finally {
+        fs.rmSync(fixtureHome, {recursive: true, force: true});
+    }
+});
+
+test('keeps a previous successful provider entry as stale', () => {
+    const previous = {providers: [{provider: 'claude', ok: true, usedPercent: 42, stale: false}]};
+    const entries = [
+        {provider: 'claude', ok: false, error: 'timeout', stale: false},
+        {provider: 'zai', ok: false, error: 'timeout', stale: false},
+    ];
+
+    assert.deepEqual(mergeStale(entries, previous), [
+        {provider: 'claude', ok: true, usedPercent: 42, stale: true},
+        {provider: 'zai', ok: false, error: 'timeout', stale: false},
+    ]);
+});
+
+test('maps opencode costs to the highest rounded window percentage', () => {
+    const provider = new OpencodeGoProvider();
+    const result = provider.mapUsage({
+        w5h: {count: 1, cost: 1.25, oldest: 0},
+        w7d: {count: 1, cost: 15.1, oldest: 0},
+        w30d: {count: 1, cost: 0, oldest: 0},
+    }, {h5: 12, d7: 30, d30: 60}, [0, 0, 0]);
+
+    assert.equal(result.usedPercent, 50);
+    assert.deepEqual(result.windows.map(window => window.percent), [10, 50, 0]);
+});
+
+test('uses an OPENCODE_DATA_DIR database for the local query', t => {
+    const python = pythonBinary();
+
+    if (!python)
+        t.skip('Python with sqlite3 is unavailable');
+
+    const fixtureDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ai-usage-panel-opencode-'));
+    const homeDir = path.join(fixtureDir, 'home');
+    const dataDir = path.join(fixtureDir, 'opencode-data');
+    const dbPath = path.join(dataDir, 'opencode.db');
+
+    try {
+        fs.mkdirSync(dataDir, {recursive: true});
+        execFileSync(python, ['-c', `
+import json
+import sqlite3
+import sys
+import time
+
+conn = sqlite3.connect(sys.argv[1])
+conn.execute('CREATE TABLE message (data TEXT)')
+conn.execute(
+    'INSERT INTO message (data) VALUES (?)',
+    (json.dumps({'providerID': 'opencode-go', 'role': 'assistant', 'cost': 6, 'time': {'created': int(time.time() * 1000)}}),),
+)
+conn.commit()
+conn.close()
+`, dbPath]);
+
+        const stdout = execFileSync(process.execPath, ['-e', `
+const Provider = require('./collector/providers/opencode-go.js');
+new Provider().fetch().then(result => process.stdout.write(JSON.stringify(result)));
+`], {
+            cwd: path.resolve(__dirname, '..'),
+            env: {...process.env, HOME: homeDir, OPENCODE_DATA_DIR: dataDir},
+            encoding: 'utf8',
+        });
+        const result = JSON.parse(stdout);
+
+        assert.equal(result.ok, true);
+        assert.equal(result.usedPercent, 50);
+        assert.equal(result.windows[0].percent, 50);
+    } finally {
+        fs.rmSync(fixtureDir, {recursive: true, force: true});
+    }
+});

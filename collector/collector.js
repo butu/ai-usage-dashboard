@@ -366,7 +366,11 @@ async function main() {
     await runFullCollection(args.stdout, args.providers, opts);
 }
 
-main().catch(e => {
-    process.stderr.write(`[ai-usage-collector] fatal: ${(e && e.stack) || e}\n`);
-    process.exit(1);
-});
+if (require.main === module) {
+    main().catch(e => {
+        process.stderr.write(`[ai-usage-collector] fatal: ${(e && e.stack) || e}\n`);
+        process.exit(1);
+    });
+}
+
+module.exports = {parseGoLimits, activeProviderNames, mergeStale};
