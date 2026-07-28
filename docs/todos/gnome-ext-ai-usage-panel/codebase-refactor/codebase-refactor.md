@@ -135,7 +135,7 @@ deshalb vor Abschluss des Inkrements korrigiert. Finaler Smoke grün:
   schneiden und mit v1-Fixtures gegen den bisherigen Output absichern.
 - [x] 3b: Node-Syntax-Gate rekursiv für aktuelle und künftige
   `collector/**/*.js`-Module machen, statt neue Unterordner manuell anzuhängen.
-- [ ] 3c: Provider-Registry, Provider-Basis-Interface, opencode-DB-Adapter und
+- [x] 3c: Provider-Registry, Provider-Basis-Interface, opencode-DB-Adapter und
   Fensterlogik aus ihren bisherigen Mischmodulen herauslösen.
 - [ ] 3d: Dünnen Collector-Einstieg unter `collector/bin/collector.js` einführen
   und Extension-/README-/Smoke-Referenzen erst danach koordiniert umstellen.

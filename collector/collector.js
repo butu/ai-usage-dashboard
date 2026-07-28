@@ -31,28 +31,8 @@ const {collectAll: collectEntries, runAdapter} = require('./src/orchestrator.js'
 const {mergeStale} = require('./src/state/merge.js');
 const {readPreviousState, writeStateAtomic} = require('./src/state/store.js');
 
-const ClaudeProvider = require('./providers/claude.js');
-const GeminiProvider = require('./providers/gemini.js');
-const OpenAiProvider = require('./providers/openai.js');
-const ZaiProvider = require('./providers/zai.js');
-const OpencodeGoProvider = require('./providers/opencode-go.js');
 const {PROVIDERS} = require('./src/generated/providerCatalog.js');
-
-// Fixed order, also defines the order providers appear in the state file.
-//
-// Values are factory functions (opts) => adapterInstance, not classes,
-// so a single adapter class can back multiple provider ids with different
-// construction args — used for OpenAI's two independent accounts (ADR
-// 0002 / Slice 10c: "openai" is replaced by "openai-privat"/"openai-firma",
-// each reading its own credentials.json entry, no shared "openai" id).
-const REGISTRY = new Map([
-    ['claude', (opts) => new ClaudeProvider(opts)],
-    ['gemini', (opts) => new GeminiProvider(opts)],
-    ['openai-privat', (opts) => new OpenAiProvider('openai-privat', {...opts, storeKey: 'openai:privat'})],
-    ['openai-firma', (opts) => new OpenAiProvider('openai-firma', {...opts, storeKey: 'openai:firma'})],
-    ['zai', (opts) => new ZaiProvider(opts)],
-    ['opencode-go', (opts) => new OpencodeGoProvider(opts)],
-]);
+const {REGISTRY} = require('./src/providers/registry.js');
 
 const {configPath: CONFIG_PATH, statePath: STATE_PATH} = resolvePaths();
 

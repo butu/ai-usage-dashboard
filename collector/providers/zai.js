@@ -4,7 +4,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
-const BaseProvider = require('./base.js');
+const BaseProvider = require('../src/providers/provider.js');
 
 // Our own, provider-agnostic credential store (ADR 0002, Slice 10d/10e).
 // This is the *only* place this adapter ever reads a key from. Unlike the

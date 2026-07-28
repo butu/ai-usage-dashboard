@@ -9,6 +9,14 @@ const test = require('node:test');
 
 const {activeProviderNames, mergeStale, parseGoLimits} = require('../collector/collector.js');
 const OpencodeGoProvider = require('../collector/providers/opencode-go.js');
+const {resolveDbPath} = require('../collector/src/opencode/usageDb.js');
+const {
+    nextMonthStartUTC,
+    percent,
+    startOfMonthUTC,
+    startOfWeekUTC,
+    windowStarts,
+} = require('../collector/src/opencode/windows.js');
 
 function pythonBinary() {
     return ['python3', 'python'].find(bin => {
@@ -77,6 +85,34 @@ test('maps opencode costs to the highest rounded window percentage', () => {
 
     assert.equal(result.usedPercent, 50);
     assert.deepEqual(result.windows.map(window => window.percent), [10, 50, 0]);
+});
+
+test('calculates opencode UTC windows and bounded percentages', () => {
+    const now = Date.UTC(2026, 6, 28, 15, 30);
+
+    assert.deepEqual(windowStarts(now), [
+        now - 5 * 60 * 60 * 1000,
+        Date.UTC(2026, 6, 27),
+        Date.UTC(2026, 6, 1),
+    ]);
+    assert.equal(startOfWeekUTC(now), Date.UTC(2026, 6, 27));
+    assert.equal(startOfMonthUTC(now), Date.UTC(2026, 6, 1));
+    assert.equal(nextMonthStartUTC(now), Date.UTC(2026, 7, 1));
+    assert.equal(percent(15.1, 30), 50);
+    assert.equal(percent(100, 30), 100);
+    assert.equal(percent(-1, 30), 0);
+});
+
+test('resolves an OPENCODE_DATA_DIR database before XDG and defaults', () => {
+    const root = path.join(os.tmpdir(), 'opencode-data');
+    const dataDb = path.join(root, 'data', 'opencode.db');
+    const xdgDb = path.join(root, 'xdg', 'opencode', 'opencode.db');
+
+    assert.equal(resolveDbPath({
+        env: {OPENCODE_DATA_DIR: path.join(root, 'data'), XDG_DATA_HOME: path.join(root, 'xdg')},
+        homeDir: path.join(root, 'home'),
+        exists: candidate => candidate === dataDb || candidate === xdgDb,
+    }), dataDb);
 });
 
 test('uses an OPENCODE_DATA_DIR database for the local query', t => {

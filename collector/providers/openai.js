@@ -4,7 +4,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
-const BaseProvider = require('./base.js');
+const BaseProvider = require('../src/providers/provider.js');
 
 // Our own, provider-agnostic credential store (ADR 0002), keyed by an
 // arbitrary storeKey per account (e.g. "openai:privat" / "openai:firma").
