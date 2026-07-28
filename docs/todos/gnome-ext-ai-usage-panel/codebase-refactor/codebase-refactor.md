@@ -24,9 +24,9 @@ synchrones I/O und kein HTTP aus.
 - opencode-go nutzt weiter den Python-SQLite-Adapter hinter einem eigenen Modul.
 - State v2 ist ein bewusster Schnitt: versionierter Contract, strukturierter
   Provider-Status und maschinenlesbare Fehlercodes statt Fehlertext-Regex.
-- Eine vorhandene v1-State-Datei wird nur im Node-Collector für Stale-Merge
-  migriert. Die GJS-Extension zeigt bis zum ersten V2-Collector-Lauf neutralen
-  Ladezustand.
+- V1- und unbekannte V3-State-Dateien sind verworfene Cache-Formate: Collector
+  und Extension ignorieren sie und zeigen bis zum ersten V2-Collector-Lauf
+  neutralen Ladezustand. Es gibt bewusst keine Legacy-Migration.
 - GSettings steuert Extension-Läufe; `~/.config/ai-usage-panel/config.json`
   bleibt für Standalone-Collector-Läufe erhalten.
 - Installation bleibt repo-basiert über `install.sh`; kein selbständiges
@@ -159,19 +159,20 @@ deshalb vor Abschluss des Inkrements korrigiert. Finaler Smoke grün:
 
 ### 5. State v2 als koordinierter Breaking Change
 
-- [ ] State-v2-Schema, Fixture-Satz, Contract-Dokumentation, Validator und
-  Node-only-v1-Migration implementieren.
-- [ ] Alle Provider auf `id`, `status` und strukturierte Fehlercodes umstellen;
-  `windows` stets als Array und Kostenwerte als numerische Einheiten ausgeben.
-- [ ] State-Store, Stale-Merge, Demo-State und Collector-Stdout auf V2
-  umstellen.
-- [ ] Extension auf enum-basierte Statusklassifizierung umstellen und den
-  Error-Text-Regex entfernen; V1/unsupported-State neutral behandeln.
-- [ ] Contract-/Migrations-Tests für V1, V2, stale und unbekannte V3-Fixtures
-  ergänzen.
-- [ ] Verifizieren: V1-State wird beim Collector-Lauf zu V2, ein unbekanntes
-  V3 crasht nicht, UI bleibt ohne JS-Fehler und User prüft Popup/Panel visuell.
-- [ ] Unabhängigen Reviewer für State-Contract, Migration und Privacy-Risiken
+- [x] 5a: State-v2-Schema, Fixture-Satz, Contract-Dokumentation, Validator und
+  Cache-Inkompatibilitätsstrategie ohne Legacy-Migration vorbereiten, ohne den
+  Laufzeit-Writer zu ändern.
+- [ ] 5b: Alle Provider, Orchestrator, State-Store und Collector-Stdout in
+  einem Arbeitsstand auf V2 umstellen; `id`, `status`, strukturierte Fehler,
+  Array-Fenster und numerische Einheiten verwenden; V1/V3 als Vor-State
+  ignorieren.
+- [ ] 5c: Extension und Demo-State im selben Arbeitsstand auf V2 umstellen,
+  Error-Text-Regex entfernen und V1/V3-State neutral behandeln.
+- [ ] 5d: Contract-Tests für V2, stale sowie ignorierte V1/V3-Caches ergänzen
+  und den Writer+Renderer-Schnitt als einen Commit verifizieren.
+- [ ] Verifizieren: V1- oder V3-Cache wird beim Collector-Lauf durch V2 ersetzt,
+  UI bleibt ohne JS-Fehler und User prüft Popup/Panel visuell.
+- [ ] Unabhängigen Reviewer für State-Contract, Cache-Inkompatibilität und Privacy-Risiken
   einsetzen; Findings vor dem nächsten Inkrement beheben.
 
 ### 6. Extension in Runtime-, Model-, Format- und UI-Module schneiden

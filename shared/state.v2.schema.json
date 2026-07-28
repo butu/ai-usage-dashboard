@@ -1,0 +1,83 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ai-usage-dashboard.local/state.v2.schema.json",
+  "title": "AI Usage Dashboard state v2",
+  "type": "object",
+  "required": ["schemaVersion", "generatedAt", "collector", "providers"],
+  "properties": {
+    "schemaVersion": {"const": 2},
+    "generatedAt": {"type": "string", "format": "date-time"},
+    "collector": {
+      "type": "object",
+      "required": ["version", "durationMs"],
+      "properties": {
+        "version": {"type": "string"},
+        "durationMs": {"type": "number"}
+      }
+    },
+    "providers": {
+      "type": "array",
+      "items": {"$ref": "#/$defs/provider"}
+    }
+  },
+  "$defs": {
+    "isoOrNull": {
+      "anyOf": [
+        {"type": "string", "format": "date-time"},
+        {"type": "null"}
+      ]
+    },
+    "amount": {
+      "type": "object",
+      "required": ["value", "unit"],
+      "properties": {
+        "value": {"type": "number"},
+        "unit": {"type": "string"}
+      }
+    },
+    "window": {
+      "type": "object",
+      "required": ["label", "percent"],
+      "properties": {
+        "label": {"type": "string"},
+        "percent": {"type": "number"},
+        "resetsAt": {"type": "string", "format": "date-time"},
+        "used": {"$ref": "#/$defs/amount"},
+        "limit": {"$ref": "#/$defs/amount"}
+      }
+    },
+    "error": {
+      "type": "object",
+      "required": ["code", "message"],
+      "properties": {
+        "code": {
+          "enum": ["auth-missing", "auth-expired", "timeout", "http", "unavailable", "not-configured", "internal", "unknown-provider"]
+        },
+        "message": {"type": "string"}
+      }
+    },
+    "provider": {
+      "type": "object",
+      "required": ["id", "status", "stale", "fetchedAt", "usedPercent", "detail", "note", "resetsAt", "windows", "error"],
+      "properties": {
+        "id": {"type": "string"},
+        "status": {"enum": ["ok", "auth-missing", "error", "disabled"]},
+        "stale": {"type": "boolean"},
+        "fetchedAt": {"$ref": "#/$defs/isoOrNull"},
+        "usedPercent": {"type": ["number", "null"]},
+        "detail": {"type": ["string", "null"]},
+        "note": {"type": ["string", "null"]},
+        "resetsAt": {"$ref": "#/$defs/isoOrNull"},
+        "windows": {"type": "array", "items": {"$ref": "#/$defs/window"}},
+        "error": {"anyOf": [{"$ref": "#/$defs/error"}, {"type": "null"}]}
+      },
+      "allOf": [
+        {
+          "if": {"properties": {"status": {"const": "ok"}}},
+          "then": {"properties": {"error": {"type": "null"}}},
+          "else": {"properties": {"error": {"$ref": "#/$defs/error"}}}
+        }
+      ]
+    }
+  }
+}
