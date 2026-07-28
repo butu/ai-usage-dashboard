@@ -9,6 +9,7 @@ import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
 import {findNode} from './nodeResolver.js';
+import {PROVIDERS, PROVIDERS_BY_ID} from './lib/generated/providerCatalog.js';
 
 const STATE_DIR_PATH = GLib.build_filenamev(
     [GLib.get_user_cache_dir(), 'ai-usage-panel']);
@@ -16,41 +17,6 @@ const STATE_FILE_PATH = GLib.build_filenamev([STATE_DIR_PATH, 'state.json']);
 
 const COLLECTOR_TIMEOUT_SECONDS = 120;
 const DEBOUNCE_MS = 500;
-
-// GSettings key -> provider id passed to the collector via --providers.
-// Also defines the fixed display order of providers in the menu.
-const PROVIDER_SETTINGS_KEYS = [
-    ['provider-claude', 'claude'],
-    ['provider-gemini', 'gemini'],
-    ['provider-openai-privat', 'openai-privat'],
-    ['provider-openai-firma', 'openai-firma'],
-    ['provider-zai', 'zai'],
-    ['provider-opencode-go', 'opencode-go'],
-];
-
-// Human-readable display names for known provider ids. Anything not listed
-// here falls back to the id itself with its first letter capitalised.
-const DISPLAY_NAMES = {
-    'claude': 'Claude',
-    'gemini': 'Gemini',
-    'openai-privat': 'OpenAI (privat)',
-    'openai-firma': 'OpenAI (firma)',
-    'zai': 'Z.ai',
-    'opencode-go': 'opencode go',
-};
-
-// Per-provider brand icon shown in the top panel next to that provider's
-// percent. These are custom symbolic SVGs bundled under icons/ in the
-// extension directory (fill/stroke = currentColor, so GNOME recolors them
-// to the panel foreground). Unknown ids fall back to a theme icon.
-const PROVIDER_ICON_FILES = {
-    'claude': 'claude-symbolic.svg',
-    'gemini': 'gemini-symbolic.svg',
-    'openai-privat': 'openai-privat-symbolic.svg',
-    'openai-firma': 'openai-firma-symbolic.svg',
-    'zai': 'zai-symbolic.svg',
-    'opencode-go': 'opencode-go-symbolic.svg',
-};
 
 const FALLBACK_ICON_NAME = 'utilities-system-monitor-symbolic';
 
@@ -210,9 +176,9 @@ export default class AiUsagePanelExtension extends Extension {
     }
 
     _enabledProviderIds() {
-        return PROVIDER_SETTINGS_KEYS
-            .filter(([key]) => this._settings.get_boolean(key))
-            .map(([, id]) => id);
+        return PROVIDERS
+            .filter(provider => this._settings.get_boolean(provider.settingsKey))
+            .map(provider => provider.id);
     }
 
     _runCollector() {
@@ -451,8 +417,8 @@ export default class AiUsagePanelExtension extends Extension {
     }
 
     _displayName(id) {
-        if (Object.prototype.hasOwnProperty.call(DISPLAY_NAMES, id))
-            return DISPLAY_NAMES[id];
+        if (Object.prototype.hasOwnProperty.call(PROVIDERS_BY_ID, id))
+            return PROVIDERS_BY_ID[id].displayName;
 
         if (!id)
             return id;
@@ -646,7 +612,7 @@ export default class AiUsagePanelExtension extends Extension {
     // Returns a Gio.Icon for a provider: its bundled custom symbolic SVG from
     // icons/ when known, otherwise a themed fallback icon.
     _providerGicon(id) {
-        const file = PROVIDER_ICON_FILES[id];
+        const file = PROVIDERS_BY_ID[id]?.iconFile;
 
         if (file) {
             const iconFile = this.dir.get_child('icons').get_child(file);
@@ -791,14 +757,11 @@ export default class AiUsagePanelExtension extends Extension {
 
         const providers = this._state?.providers ?? [];
 
-        // Fixed display order: PROVIDER_SETTINGS_KEYS' id order, then any
+        // Fixed display order: the catalog's id order, then any
         // remaining providers (e.g. unknown ids) in state-file order.
-        const orderIndex = new Map(
-            PROVIDER_SETTINGS_KEYS.map(([, id], i) => [id, i]));
-
         const ordered = [...providers].sort((a, b) => {
-            const ai = orderIndex.has(a.provider) ? orderIndex.get(a.provider) : Number.MAX_SAFE_INTEGER;
-            const bi = orderIndex.has(b.provider) ? orderIndex.get(b.provider) : Number.MAX_SAFE_INTEGER;
+            const ai = PROVIDERS_BY_ID[a.provider]?.order ?? Number.MAX_SAFE_INTEGER;
+            const bi = PROVIDERS_BY_ID[b.provider]?.order ?? Number.MAX_SAFE_INTEGER;
             return ai - bi;
         });
 

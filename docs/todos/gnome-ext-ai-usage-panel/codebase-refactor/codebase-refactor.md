@@ -117,13 +117,13 @@ deshalb vor Abschluss des Inkrements korrigiert. Finaler Smoke grün:
 
 ### 2. Kanonischer Provider-Katalog
 
-- [ ] `shared/providers.json`, Katalog-Generator und generierte Node-/GJS-
+- [x] `shared/providers.json`, Katalog-Generator und generierte Node-/GJS-
   Katalogmodule anlegen.
-- [ ] Doppelte Provider-Metadaten in Collector, Extension und Preferences auf
+- [x] Doppelte Provider-Metadaten in Collector, Extension und Preferences auf
   den generierten Katalog umstellen.
-- [ ] Contract-Tests für Katalog <-> Icons <-> GSettings-Keys <-> Registry
+- [x] Contract-Tests für Katalog <-> Icons <-> GSettings-Keys <-> Registry
   ergänzen; Generator-Drift im Check-Gate erkennen.
-- [ ] Verifizieren: Provider-Reihenfolge, Icons, Toggles und Collector-Auswahl
+- [x] Verifizieren: Provider-Reihenfolge, Icons, Toggles und Collector-Auswahl
   bleiben unverändert; Generator ist idempotent.
 
 ### 3. Collector in tiefe Module schneiden (State v1 unverändert)

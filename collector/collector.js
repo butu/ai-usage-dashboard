@@ -34,6 +34,7 @@ const GeminiProvider = require('./providers/gemini.js');
 const OpenAiProvider = require('./providers/openai.js');
 const ZaiProvider = require('./providers/zai.js');
 const OpencodeGoProvider = require('./providers/opencode-go.js');
+const {PROVIDERS} = require('./src/generated/providerCatalog.js');
 
 // Fixed order, also defines the order providers appear in the state file.
 //
@@ -58,14 +59,8 @@ const CONFIG_PATH = path.join(
 const CACHE_DIR = path.join(os.homedir(), '.cache', 'ai-usage-panel');
 const STATE_PATH = path.join(CACHE_DIR, 'state.json');
 
-const DEFAULT_PROVIDERS_ENABLED = {
-    claude: true,
-    gemini: true,
-    'openai-privat': true,
-    'openai-firma': true,
-    zai: true,
-    'opencode-go': true,
-};
+const DEFAULT_PROVIDERS_ENABLED = Object.fromEntries(
+    PROVIDERS.map(provider => [provider.id, true]));
 
 const DEFAULT_CONFIG = {
     refreshSeconds: 300,
@@ -83,7 +78,7 @@ Usage:
                                            Fetch a single provider, print JSON to stdout, no write
   node collector.js --help                Show this help
 
-Providers: ${Array.from(REGISTRY.keys()).join(', ')}
+Providers: ${PROVIDERS.map(provider => provider.id).join(', ')}
 
 --providers <comma-list>   Override which providers are collected (e.g.
                            "claude,zai"). Takes precedence over
@@ -231,11 +226,11 @@ async function runAdapter(adapter) {
 
 function activeProviderNames(config, argvProviders) {
     if (Array.isArray(argvProviders)) {
-        const known = new Set(REGISTRY.keys());
+        const known = new Set(PROVIDERS.map(provider => provider.id));
         return argvProviders.filter(name => known.has(name));
     }
 
-    return Array.from(REGISTRY.keys())
+    return PROVIDERS.map(provider => provider.id)
         .filter(name => config.providers?.[name] !== false);
 }
 
@@ -373,4 +368,4 @@ if (require.main === module) {
     });
 }
 
-module.exports = {parseGoLimits, activeProviderNames, mergeStale};
+module.exports = {REGISTRY, parseGoLimits, activeProviderNames, mergeStale};

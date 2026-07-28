@@ -6,15 +6,7 @@ import Gdk from 'gi://Gdk';
 import Soup from 'gi://Soup?version=3.0';
 
 import {ExtensionPreferences} from 'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js';
-
-const PROVIDERS = [
-    {key: 'provider-claude', title: 'Claude'},
-    {key: 'provider-gemini', title: 'Gemini'},
-    {key: 'provider-openai-privat', title: 'OpenAI (privat)'},
-    {key: 'provider-openai-firma', title: 'OpenAI (firma)'},
-    {key: 'provider-zai', title: 'Z.ai'},
-    {key: 'provider-opencode-go', title: 'opencode go'},
-];
+import {PROVIDERS, PROVIDERS_BY_ID} from './lib/generated/providerCatalog.js';
 
 const GO_LIMITS = [
     {key: 'go-limit-5h', title: '5h limit ($)'},
@@ -669,10 +661,10 @@ export default class AiUsagePanelPreferences extends ExtensionPreferences {
         const providersGroup = new Adw.PreferencesGroup({title: 'Providers'});
 
         for (const provider of PROVIDERS) {
-            const row = new Adw.SwitchRow({title: provider.title});
+            const row = new Adw.SwitchRow({title: provider.displayName});
 
             settings.bind(
-                provider.key, row, 'active',
+                provider.settingsKey, row, 'active',
                 Gio.SettingsBindFlags.DEFAULT);
 
             providersGroup.add(row);
@@ -721,10 +713,18 @@ export default class AiUsagePanelPreferences extends ExtensionPreferences {
             accountsGroup.add(row);
         };
 
-        addAccountRow('Gemini', 'gemini', connectGemini);
-        addAccountRow('Claude', 'claude', connectClaude);
-        addAccountRow('OpenAI (privat)', 'openai:privat', w => connectOpenAi(w, 'openai:privat'));
-        addAccountRow('OpenAI (firma)', 'openai:firma', w => connectOpenAi(w, 'openai:firma'));
+        const gemini = PROVIDERS_BY_ID.gemini;
+        const claude = PROVIDERS_BY_ID.claude;
+        const openAiPrivate = PROVIDERS_BY_ID['openai-privat'];
+        const openAiBusiness = PROVIDERS_BY_ID['openai-firma'];
+        const zai = PROVIDERS_BY_ID.zai;
+
+        addAccountRow(gemini.displayName, gemini.storeKey, connectGemini);
+        addAccountRow(claude.displayName, claude.storeKey, connectClaude);
+        addAccountRow(openAiPrivate.displayName, openAiPrivate.storeKey,
+            w => connectOpenAi(w, openAiPrivate.storeKey));
+        addAccountRow(openAiBusiness.displayName, openAiBusiness.storeKey,
+            w => connectOpenAi(w, openAiBusiness.storeKey));
 
         // Z.ai: a single API key rather than an OAuth login, stored as
         // {key} under the "zai" own-store entry (ADR 0002, Slice 10d).
@@ -732,13 +732,13 @@ export default class AiUsagePanelPreferences extends ExtensionPreferences {
         // existing secret — only a saved/not-configured status is shown,
         // and the key itself is never logged or displayed anywhere.
         const zaiHasKey = () => {
-            const entry = readCredentialStore().zai;
+            const entry = readCredentialStore()[zai.storeKey];
 
             return !!(entry && typeof entry.key === 'string' && entry.key.length > 0);
         };
 
         const zaiRow = new Adw.ActionRow({
-            title: 'Z.ai',
+            title: zai.displayName,
             subtitle: zaiHasKey() ? 'API key saved' : 'Not configured',
         });
 
@@ -781,7 +781,7 @@ export default class AiUsagePanelPreferences extends ExtensionPreferences {
 
             try {
                 const store = readCredentialStore();
-                store.zai = {key};
+                store[zai.storeKey] = {key};
                 writeCredentialStore(store);
                 zaiEntry.set_text('');
                 zaiRefreshStatus();
@@ -793,7 +793,7 @@ export default class AiUsagePanelPreferences extends ExtensionPreferences {
         zaiRemoveButton.connect('clicked', () => {
             try {
                 const store = readCredentialStore();
-                delete store.zai;
+                delete store[zai.storeKey];
                 writeCredentialStore(store);
                 zaiEntry.set_text('');
                 zaiRefreshStatus();
