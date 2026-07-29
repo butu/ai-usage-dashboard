@@ -20,12 +20,15 @@ const DEBOUNCE_MS = 500;
 
 const FALLBACK_ICON_NAME = 'utilities-system-monitor-symbolic';
 
-// A provider entry with ok === false is classified as "auth-missing" (i.e.
-// not connected, hidden from the menu body, only counted in the footer
-// hint) when its error string matches one of these patterns. Everything
-// else that is not ok is "transient" (HTTP errors, network issues, bad
-// payloads, ...) and gets a compact single-line entry instead.
-const AUTH_MISSING_ERROR_RE = /preferences|api key|not connected|logged in|reconnect/i;
+// The only accepted runtime state cache is State V2: a parsed object with
+// schemaVersion === 2 and a providers array. Anything else (V1 with no
+// schemaVersion, V3+/unknown versions, invalid JSON, or a missing file) is
+// treated as a neutral "no data yet" state — never as an error to parse or
+// a trigger for demo-data fallback. The collector run kicked off on enable()
+// (and by the refresh timer/button) writes a fresh V2 cache shortly after.
+function isCompatibleState(parsed) {
+    return !!parsed && parsed.schemaVersion === 2 && Array.isArray(parsed.providers);
+}
 
 // Percent thresholds shared by the per-window bars and percent labels:
 // <70 normal, 70..89 warn, >=90 critical.
@@ -40,7 +43,13 @@ const BAR_HEIGHT = 8;
 export default class AiUsagePanelExtension extends Extension {
     enable() {
         this._state = null;
-        this._usingDemoData = false;
+        // Tracks whether the last _loadState() found a compatible V2 cache.
+        // Starts false (nothing read yet) so the initial render — and any
+        // missing/invalid/incompatible cache read afterwards — shows the
+        // neutral "still refreshing" status rather than the misleading
+        // "no accounts connected" footer that an empty providers array
+        // would otherwise produce.
+        this._stateReady = false;
         this._openStateChangedId = 0;
 
         this._nodePath = undefined;
@@ -157,7 +166,7 @@ export default class AiUsagePanelExtension extends Extension {
 
         this._panelBox = null;
         this._state = null;
-        this._usingDemoData = false;
+        this._stateReady = false;
     }
 
     _restartRefreshTimeout() {
@@ -336,33 +345,8 @@ export default class AiUsagePanelExtension extends Extension {
                 parsed = null;
             }
 
-            if (parsed && Array.isArray(parsed.providers)) {
-                this._state = parsed;
-                this._usingDemoData = false;
-                this._rebuildMenu();
-            } else {
-                this._loadDemoState();
-            }
-        });
-    }
-
-    _loadDemoState() {
-        const demoFile = this.dir.get_child('demo-state.json');
-
-        demoFile.load_contents_async(null, (source, result) => {
-            let parsed = null;
-
-            try {
-                const [, bytes] = source.load_contents_finish(result);
-                const contents = new TextDecoder('utf-8').decode(bytes);
-                parsed = JSON.parse(contents);
-            } catch (e) {
-                parsed = null;
-            }
-
-            this._state = parsed && Array.isArray(parsed.providers)
-                ? parsed : {providers: []};
-            this._usingDemoData = true;
+            this._stateReady = isCompatibleState(parsed);
+            this._state = this._stateReady ? parsed : null;
 
             this._rebuildMenu();
         });
@@ -397,24 +381,25 @@ export default class AiUsagePanelExtension extends Extension {
         return '#3584e4';
     }
 
-    // Classifies a raw provider entry from state.json into one of three
-    // buckets used by the menu:
-    // - 'connected': ok === true, full rendering with windows/bars.
-    // - 'auth-missing': ok === false and the error string looks like "not
-    //   connected" (missing/expired credentials) — hidden from the menu
-    //   body, only counted for the footer's "N Konten verbinden…" hint.
-    // - 'transient': ok === false for any other reason (HTTP errors,
-    //   network issues, bad payloads, ...) — compact grey single-line entry.
+    // Classifies a V2 provider entry (by its `status` field) into one of
+    // the buckets used by the menu:
+    // - 'connected': status === 'ok', full rendering with windows/bars.
+    // - 'auth-missing': hidden from the menu body, only counted for the
+    //   footer's "N Konten verbinden…" hint.
+    // - 'transient': status === 'error' — compact grey single-line entry.
+    // - 'hidden': status === 'disabled' or anything unrecognised — not
+    //   shown and not counted, so unknown future statuses degrade safely.
     _classifyProvider(provider) {
-        if (provider.ok === true)
+        switch (provider.status) {
+        case 'ok':
             return 'connected';
-
-        const error = typeof provider.error === 'string' ? provider.error : '';
-
-        if (AUTH_MISSING_ERROR_RE.test(error))
+        case 'auth-missing':
             return 'auth-missing';
-
-        return 'transient';
+        case 'error':
+            return 'transient';
+        default:
+            return 'hidden';
+        }
     }
 
     _displayName(id) {
@@ -636,7 +621,7 @@ export default class AiUsagePanelExtension extends Extension {
 
         const providers = this._state?.providers ?? [];
 
-        const connected = providers.filter(p => p && p.ok === true
+        const connected = providers.filter(p => p && p.status === 'ok'
             && Array.isArray(p.windows) && p.windows.length > 0);
 
         const shown = connected.slice(0, 6);
@@ -658,7 +643,7 @@ export default class AiUsagePanelExtension extends Extension {
             const percent = win && typeof win.percent === 'number' ? win.percent : null;
 
             const icon = new St.Icon({
-                gicon: this._providerGicon(provider.provider),
+                gicon: this._providerGicon(provider.id),
                 style_class: 'system-status-icon ai-usage-panel-icon',
                 y_align: Clutter.ActorAlign.CENTER,
             });
@@ -745,24 +730,13 @@ export default class AiUsagePanelExtension extends Extension {
             this._indicator.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
         }
 
-        if (this._usingDemoData) {
-            const hintItem = new PopupMenu.PopupMenuItem(
-                'Demo data (no state.json found)', {
-                    reactive: false,
-                    can_focus: false,
-                });
-            hintItem.label.add_style_class_name('ai-usage-dim');
-            this._indicator.menu.addMenuItem(hintItem);
-            this._indicator.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
-        }
-
         const providers = this._state?.providers ?? [];
 
         // Fixed display order: the catalog's id order, then any
         // remaining providers (e.g. unknown ids) in state-file order.
         const ordered = [...providers].sort((a, b) => {
-            const ai = PROVIDERS_BY_ID[a.provider]?.order ?? Number.MAX_SAFE_INTEGER;
-            const bi = PROVIDERS_BY_ID[b.provider]?.order ?? Number.MAX_SAFE_INTEGER;
+            const ai = PROVIDERS_BY_ID[a.id]?.order ?? Number.MAX_SAFE_INTEGER;
+            const bi = PROVIDERS_BY_ID[b.id]?.order ?? Number.MAX_SAFE_INTEGER;
             return ai - bi;
         });
 
@@ -771,6 +745,9 @@ export default class AiUsagePanelExtension extends Extension {
 
         for (const provider of ordered) {
             const cls = this._classifyProvider(provider);
+
+            if (cls === 'hidden')
+                continue;
 
             if (cls === 'auth-missing') {
                 authMissingCount += 1;
@@ -788,7 +765,15 @@ export default class AiUsagePanelExtension extends Extension {
         this._indicator.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
 
         if (visibleCount === 0) {
-            const emptyItem = new PopupMenu.PopupMenuItem('Keine Konten verbunden', {
+            // Before the first compatible V2 cache is read (initial state,
+            // or a missing/invalid/incompatible cache on disk), show a
+            // neutral "still refreshing" message instead of the "no
+            // accounts connected" footer — that message is reserved for a
+            // successfully loaded V2 state that genuinely has zero
+            // providers.
+            const text = this._stateReady
+                ? 'Keine Konten verbunden' : 'Aktualisiere Nutzungsdaten …';
+            const emptyItem = new PopupMenu.PopupMenuItem(text, {
                 reactive: false,
                 can_focus: false,
             });
@@ -853,8 +838,8 @@ export default class AiUsagePanelExtension extends Extension {
             can_focus: false,
         });
 
-        const name = this._displayName(provider.provider);
-        const errorText = provider.error ?? 'unknown error';
+        const name = this._displayName(provider.id);
+        const errorText = provider.error?.message ?? 'unknown error';
 
         const label = new St.Label({
             text: `${name} · ${errorText}`,
@@ -877,14 +862,14 @@ export default class AiUsagePanelExtension extends Extension {
             style_class: 'ai-usage-panel-menu-item ai-usage-provider',
         });
 
-        const name = this._displayName(provider.provider);
+        const name = this._displayName(provider.id);
         const staleSuffix = provider.stale ? ' (stale)' : '';
 
         // Title row: provider brand icon + name.
         const titleRow = new St.BoxLayout({style_class: 'ai-usage-title-row'});
 
         const titleIcon = new St.Icon({
-            gicon: this._providerGicon(provider.provider),
+            gicon: this._providerGicon(provider.id),
             style_class: 'ai-usage-title-icon',
             y_align: Clutter.ActorAlign.CENTER,
         });

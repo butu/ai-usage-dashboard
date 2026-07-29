@@ -33,6 +33,8 @@ const {readPreviousState, writeStateAtomic} = require('../src/state/store.js');
 
 const {PROVIDERS} = require('../src/generated/providerCatalog.js');
 const {REGISTRY} = require('../src/providers/registry.js');
+// eslint-disable-next-line global-require
+const {version: COLLECTOR_VERSION} = require('../../package.json');
 
 const {configPath: CONFIG_PATH, statePath: STATE_PATH} = resolvePaths();
 
@@ -62,14 +64,16 @@ async function runSingleProvider(name, stdout, opts = {}) {
 
     if (!factory) {
         entry = {
-            provider: name,
-            ok: false,
+            id: name,
+            status: 'error',
+            stale: false,
+            fetchedAt: isoNow(),
             usedPercent: null,
             detail: null,
+            note: null,
             resetsAt: null,
-            fetchedAt: isoNow(),
-            error: `unknown provider: ${name}`,
-            stale: false,
+            windows: [],
+            error: {code: 'unknown-provider', message: `unknown provider: ${name}`},
         };
     } else {
         entry = await runAdapter(factory(opts));
@@ -84,11 +88,17 @@ async function runSingleProvider(name, stdout, opts = {}) {
 }
 
 async function runFullCollection(stdout, argvProviders, opts) {
+    const startedAt = Date.now();
     const config = loadConfig(CONFIG_PATH, message => process.stderr.write(message));
     const entries = await collectAll(config, argvProviders, opts);
     const previous = readPreviousState(STATE_PATH);
     const merged = mergeStale(entries, previous);
-    const state = {generatedAt: isoNow(), providers: merged};
+    const state = {
+        schemaVersion: 2,
+        generatedAt: isoNow(),
+        collector: {version: COLLECTOR_VERSION, durationMs: Date.now() - startedAt},
+        providers: merged,
+    };
 
     writeStateAtomic(STATE_PATH, state);
 

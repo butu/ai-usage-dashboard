@@ -19,22 +19,27 @@ async function runAdapter(adapter, {timeoutMs = DEFAULT_TIMEOUT_MS} = {}) {
         fetchPromise.catch(() => {});
 
         return await withTimeout(
-            fetchPromise, timeoutMs, adapter.errorEntry('timeout'));
+            fetchPromise, timeoutMs, adapter.errorEntry('timeout', 'request timed out'));
     } catch (e) {
-        return adapter.errorEntry(e && e.message ? e.message : String(e));
+        return adapter.errorEntry('internal', e && e.message ? e.message : String(e));
     }
 }
 
+// Used when even adapter.errorEntry() itself throws (a defensively broken
+// adapter) or the adapter promise rejects outright — built by hand so it
+// never depends on the failing adapter.
 function defensiveErrorEntry(provider, reason, now) {
     return {
-        provider,
-        ok: false,
+        id: provider,
+        status: 'error',
+        stale: false,
+        fetchedAt: now(),
         usedPercent: null,
         detail: null,
+        note: null,
         resetsAt: null,
-        fetchedAt: now(),
-        error: reason?.message ?? String(reason),
-        stale: false,
+        windows: [],
+        error: {code: 'internal', message: reason?.message ?? String(reason)},
     };
 }
 

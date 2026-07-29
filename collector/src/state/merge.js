@@ -1,22 +1,25 @@
 'use strict';
 
+// State v2 stale merge: match by provider id, and only ever carry forward a
+// previous entry whose status was 'ok' — a previously stale/error entry is
+// never resurrected as "stale ok" data.
 function mergeStale(entries, previousState) {
-    const prevByProvider = new Map();
+    const prevById = new Map();
 
     if (previousState && Array.isArray(previousState.providers)) {
         for (const provider of previousState.providers) {
-            if (provider && typeof provider.provider === 'string')
-                prevByProvider.set(provider.provider, provider);
+            if (provider && typeof provider.id === 'string')
+                prevById.set(provider.id, provider);
         }
     }
 
     return entries.map(entry => {
-        if (entry.ok)
+        if (entry.status === 'ok')
             return entry;
 
-        const previous = prevByProvider.get(entry.provider);
+        const previous = prevById.get(entry.id);
 
-        return previous && previous.ok ? {...previous, stale: true} : entry;
+        return previous && previous.status === 'ok' ? {...previous, stale: true} : entry;
     });
 }
 

@@ -1,89 +1,93 @@
 {
+    "schemaVersion": 2,
     "generatedAt": "2026-07-24T08:05:00Z",
+    "collector": {"version": "1.0.0", "durationMs": 125},
     "providers": [
         {
-            "provider": "claude",
-            "ok": true,
+            "id": "claude",
+            "status": "ok",
+            "stale": false,
+            "fetchedAt": "2026-07-24T08:00:00Z",
             "usedPercent": 58,
             "detail": "5h 49% · 7d 58%",
-            "resetsAt": "2026-07-24T14:00:00Z",
-            "fetchedAt": "2026-07-24T08:00:00Z",
-            "error": null,
-            "stale": false,
             "note": null,
+            "resetsAt": "2026-07-24T14:00:00Z",
             "windows": [
                 {"label": "5h", "percent": 49, "resetsAt": "2026-07-24T09:14:00Z"},
                 {"label": "7d", "percent": 58, "resetsAt": "2026-07-28T00:00:00Z"}
-            ]
+            ],
+            "error": null
         },
         {
-            "provider": "gemini",
-            "ok": true,
+            "id": "gemini",
+            "status": "ok",
+            "stale": false,
+            "fetchedAt": "2026-07-24T08:00:00Z",
             "usedPercent": 0,
             "detail": "24h 0%",
-            "resetsAt": "2026-07-25T00:00:00Z",
-            "fetchedAt": "2026-07-24T08:00:00Z",
-            "error": null,
-            "stale": false,
             "note": null,
+            "resetsAt": "2026-07-25T00:00:00Z",
             "windows": [
                 {"label": "24h", "percent": 0, "resetsAt": "2026-07-25T00:00:00Z"}
-            ]
+            ],
+            "error": null
         },
         {
-            "provider": "openai-privat",
-            "ok": true,
+            "id": "openai-privat",
+            "status": "ok",
+            "stale": false,
+            "fetchedAt": "2026-07-24T08:00:00Z",
             "usedPercent": 7,
             "detail": "7d 7%",
-            "resetsAt": "2026-07-31T00:00:00Z",
-            "fetchedAt": "2026-07-24T08:00:00Z",
-            "error": null,
-            "stale": false,
             "note": "plus",
+            "resetsAt": "2026-07-31T00:00:00Z",
             "windows": [
                 {"label": "7d", "percent": 7, "resetsAt": "2026-07-31T00:00:00Z"}
-            ]
+            ],
+            "error": null
         },
         {
-            "provider": "openai-firma",
-            "ok": false,
+            "id": "openai-firma",
+            "status": "auth-missing",
+            "stale": false,
+            "fetchedAt": "2026-07-24T08:00:00Z",
             "usedPercent": null,
             "detail": null,
+            "note": null,
             "resetsAt": null,
-            "fetchedAt": "2026-07-24T08:00:00Z",
-            "error": "not connected — open preferences to sign in",
-            "stale": false
+            "windows": [],
+            "error": {"code": "auth-missing", "message": "Not connected"}
         },
         {
-            "provider": "zai",
-            "ok": true,
+            "id": "zai",
+            "status": "ok",
+            "stale": false,
+            "fetchedAt": "2026-07-24T08:00:00Z",
             "usedPercent": 65,
             "detail": "5h 14% · 7d 65%",
-            "resetsAt": "2026-07-24T20:00:00Z",
-            "fetchedAt": "2026-07-24T08:00:00Z",
-            "error": null,
-            "stale": false,
             "note": "tools 0/1000",
+            "resetsAt": "2026-07-24T20:00:00Z",
             "windows": [
                 {"label": "5h", "percent": 14, "resetsAt": "2026-07-24T13:00:00Z"},
                 {"label": "7d", "percent": 65, "resetsAt": "2026-07-28T00:00:00Z"}
-            ]
+            ],
+            "error": null
         },
         {
-            "provider": "opencode-go",
-            "ok": true,
+            "id": "opencode-go",
+            "status": "ok",
+            "stale": false,
+            "fetchedAt": "2026-07-24T08:00:00Z",
             "usedPercent": 51,
             "detail": "5h $0.5/$12 · 7d $0.5/$30 · 30d $15.3/$30",
-            "resetsAt": "2026-08-01T00:00:00Z",
-            "fetchedAt": "2026-07-24T08:00:00Z",
-            "error": null,
-            "stale": false,
             "note": null,
+            "resetsAt": "2026-08-01T00:00:00Z",
             "windows": [
-                {"label": "5h", "percent": 4, "used": "$0.5", "limit": "$12", "resetsAt": "2026-07-28T13:24:00Z"},
-                {"label": "7d", "percent": 2, "used": "$0.5", "limit": "$30", "resetsAt": "2026-08-03T00:00:00Z"},
-                {"label": "30d", "percent": 51, "used": "$15.3", "limit": "$30", "resetsAt": "2026-08-01T00:00:00Z"}
-            ]
+                {"label": "5h", "percent": 4, "used": {"value": 0.5, "unit": "USD"}, "limit": {"value": 12, "unit": "USD"}, "resetsAt": "2026-07-28T13:24:00Z"},
+                {"label": "7d", "percent": 2, "used": {"value": 0.5, "unit": "USD"}, "limit": {"value": 30, "unit": "USD"}, "resetsAt": "2026-08-03T00:00:00Z"},
+                {"label": "30d", "percent": 51, "used": {"value": 15.3, "unit": "USD"}, "limit": {"value": 30, "unit": "USD"}, "resetsAt": "2026-08-01T00:00:00Z"}
+            ],
+            "error": null
         }
     ]
 }

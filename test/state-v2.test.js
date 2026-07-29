@@ -19,6 +19,13 @@ test('accepts the golden and stale V2 state fixtures', () => {
     assert.deepEqual(validateState(fixture('v2-stale.json')), {ok: true, errors: []});
 });
 
+test('accepts demo-state.json as a valid V2 fixture', () => {
+    const demoStatePath = path.join(__dirname, '..', 'demo-state.json');
+    const demoState = JSON.parse(fs.readFileSync(demoStatePath, 'utf8'));
+
+    assert.deepEqual(validateState(demoState), {ok: true, errors: []});
+});
+
 test('rejects V1 and future-version cache shapes without throwing', () => {
     const v1 = {
         generatedAt: '2026-07-28T12:00:00Z',

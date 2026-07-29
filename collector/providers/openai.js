@@ -150,14 +150,14 @@ async function refreshAccessToken(refreshToken) {
 // back to any other tool's login state.
 async function resolveOwnStoreToken(storeKey) {
     if (!storeKey)
-        return {token: null, accountId: null, error: NOT_CONNECTED_ERROR};
+        return {token: null, accountId: null, code: 'auth-missing', error: NOT_CONNECTED_ERROR};
 
     const store = readOwnStore();
     const entry = store && typeof store[storeKey] === 'object' && store[storeKey] !== null
         ? store[storeKey] : null;
 
     if (!entry || typeof entry.access_token !== 'string' || entry.access_token.length === 0)
-        return {token: null, accountId: null, error: NOT_CONNECTED_ERROR};
+        return {token: null, accountId: null, code: 'auth-missing', error: NOT_CONNECTED_ERROR};
 
     if (typeof entry.expires === 'number' && entry.expires > Date.now() + TOKEN_MARGIN_MS)
         return {token: entry.access_token, accountId: entry.accountId || null, error: null};
@@ -166,12 +166,12 @@ async function resolveOwnStoreToken(storeKey) {
         ? entry.refresh_token : null;
 
     if (!refreshToken)
-        return {token: null, accountId: null, error: LOGIN_EXPIRED_ERROR};
+        return {token: null, accountId: null, code: 'auth-expired', error: LOGIN_EXPIRED_ERROR};
 
     const refreshed = await refreshAccessToken(refreshToken);
 
     if (!refreshed)
-        return {token: null, accountId: null, error: LOGIN_REFRESH_FAILED_ERROR};
+        return {token: null, accountId: null, code: 'auth-expired', error: LOGIN_REFRESH_FAILED_ERROR};
 
     const expires = Date.now() + refreshed.expires_in * 1000;
     const {accountId: newAccountId, plan: newPlan} = claimsFromAccessToken(refreshed.access_token);
@@ -230,10 +230,10 @@ class OpenAiProvider extends BaseProvider {
         const resolved = await resolveOwnStoreToken(storeKey);
 
         if (!resolved.token)
-            return this.errorEntry(resolved.error);
+            return this.errorEntry(resolved.code || 'auth-missing', resolved.error);
 
         if (!resolved.accountId)
-            return this.errorEntry('no openai accountId in own store — reconnect in extension preferences');
+            return this.errorEntry('not-configured', 'no openai accountId in own store — reconnect in extension preferences');
 
         return this._fetchAndMap(resolved.token, resolved.accountId);
     }
@@ -244,21 +244,21 @@ class OpenAiProvider extends BaseProvider {
         try {
             response = await callUsageApi(access, accountId);
         } catch (e) {
-            return this.errorEntry(e && e.message ? e.message : String(e));
+            return this.errorEntry('unavailable', e && e.message ? e.message : String(e));
         }
 
         if (response.status === 401)
-            return this.errorEntry(LOGIN_EXPIRED_ERROR);
+            return this.errorEntry('auth-expired', LOGIN_EXPIRED_ERROR);
 
         if (!response.ok)
-            return this.errorEntry(`usage API HTTP ${response.status}`);
+            return this.errorEntry('http', `usage API HTTP ${response.status}`);
 
         let payload;
 
         try {
             payload = await response.json();
         } catch (e) {
-            return this.errorEntry('unexpected usage payload');
+            return this.errorEntry('internal', 'unexpected usage payload');
         }
 
         return this.mapPayload(payload);
@@ -273,7 +273,7 @@ class OpenAiProvider extends BaseProvider {
         ].filter((w) => w && typeof w.used_percent === 'number');
 
         if (windows.length === 0)
-            return this.errorEntry('no rate limit data');
+            return this.errorEntry('internal', 'no rate limit data');
 
         let maxWindow = windows[0];
 
@@ -327,11 +327,18 @@ class OpenAiProvider extends BaseProvider {
                 }
             }
 
-            return {
+            const window = {
                 label: windowLabel(w.limit_window_seconds),
                 percent: Math.round(w.used_percent),
-                resetsAt: windowResetsAt,
             };
+
+            // State V2's window schema only permits `resetsAt` when it is a
+            // valid ISO string — omit it entirely rather than emit null
+            // when reset_at is absent/invalid (mirrors claude.js).
+            if (windowResetsAt)
+                window.resetsAt = windowResetsAt;
+
+            return window;
         });
 
         return this.okEntry({

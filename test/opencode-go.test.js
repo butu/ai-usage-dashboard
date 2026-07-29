@@ -11,6 +11,7 @@ const collector = require('../collector/bin/collector.js');
 const {activeProviderNames, mergeStale, parseGoLimits} = collector;
 const OpencodeGoProvider = require('../collector/providers/opencode-go.js');
 const {resolveDbPath} = require('../collector/src/opencode/usageDb.js');
+const {validateState} = require('../collector/src/state/schema.js');
 const {
     nextMonthStartUTC,
     percent,
@@ -18,6 +19,18 @@ const {
     startOfWeekUTC,
     windowStarts,
 } = require('../collector/src/opencode/windows.js');
+
+// Wraps a single provider entry in a minimal, otherwise-valid V2 state
+// envelope so we can reuse the real schema validator instead of
+// hand-rolling window assertions.
+function validateEntry(entry) {
+    return validateState({
+        schemaVersion: 2,
+        generatedAt: new Date().toISOString(),
+        collector: {version: 'test', durationMs: 1},
+        providers: [entry],
+    });
+}
 
 function pythonBinary() {
     return ['python3', 'python'].find(bin => {
@@ -61,8 +74,9 @@ test('reports an unknown single provider without collecting or writing state', (
         });
         const result = JSON.parse(stdout);
 
-        assert.equal(result.providers[0].ok, false);
-        assert.equal(result.providers[0].error, 'unknown provider: unknown');
+        assert.equal(result.providers[0].id, 'unknown');
+        assert.equal(result.providers[0].status, 'error');
+        assert.deepEqual(result.providers[0].error, {code: 'unknown-provider', message: 'unknown provider: unknown'});
         assert.equal(fs.existsSync(path.join(fixtureHome, '.cache')), false);
     } finally {
         fs.rmSync(fixtureHome, {recursive: true, force: true});
@@ -70,15 +84,19 @@ test('reports an unknown single provider without collecting or writing state', (
 });
 
 test('keeps a previous successful provider entry as stale', () => {
-    const previous = {providers: [{provider: 'claude', ok: true, usedPercent: 42, stale: false}]};
+    const previous = {
+        providers: [
+            {id: 'claude', status: 'ok', stale: false, usedPercent: 42, error: null},
+        ],
+    };
     const entries = [
-        {provider: 'claude', ok: false, error: 'timeout', stale: false},
-        {provider: 'zai', ok: false, error: 'timeout', stale: false},
+        {id: 'claude', status: 'error', stale: false, error: {code: 'timeout', message: 'request timed out'}},
+        {id: 'zai', status: 'error', stale: false, error: {code: 'timeout', message: 'request timed out'}},
     ];
 
     assert.deepEqual(mergeStale(entries, previous), [
-        {provider: 'claude', ok: true, usedPercent: 42, stale: true},
-        {provider: 'zai', ok: false, error: 'timeout', stale: false},
+        {id: 'claude', status: 'ok', stale: true, usedPercent: 42, error: null},
+        {id: 'zai', status: 'error', stale: false, error: {code: 'timeout', message: 'request timed out'}},
     ]);
 });
 
@@ -92,6 +110,45 @@ test('maps opencode costs to the highest rounded window percentage', () => {
 
     assert.equal(result.usedPercent, 50);
     assert.deepEqual(result.windows.map(window => window.percent), [10, 50, 0]);
+});
+
+test('mapUsage: all-zero usage (empty windows) omits resetsAt on every window (not null)', () => {
+    const provider = new OpencodeGoProvider();
+    const result = provider.mapUsage({
+        w5h: {count: 0, cost: 0, oldest: null},
+        w7d: {count: 0, cost: 0, oldest: null},
+        w30d: {count: 0, cost: 0, oldest: null},
+    }, {h5: 12, d7: 30, d30: 60}, [0, 0, 0]);
+
+    assert.equal(result.status, 'ok');
+    assert.equal(result.resetsAt, null);
+
+    for (const window of result.windows)
+        assert.equal('resetsAt' in window, false);
+
+    assert.deepEqual(validateEntry(result), {ok: true, errors: []});
+});
+
+test('mapUsage: untouched 5h window (count 0) omits resetsAt while active windows keep it (not null)', () => {
+    const provider = new OpencodeGoProvider();
+    const starts = windowStarts(Date.now());
+    const result = provider.mapUsage({
+        w5h: {count: 0, cost: 0, oldest: null},
+        w7d: {count: 3, cost: 15.1, oldest: starts[1] + 1000},
+        w30d: {count: 3, cost: 15.1, oldest: starts[2] + 1000},
+    }, {h5: 12, d7: 30, d30: 60}, starts);
+
+    assert.equal(result.status, 'ok');
+
+    const fiveHour = result.windows.find((w) => w.label === '5h');
+    const sevenDay = result.windows.find((w) => w.label === '7d');
+    const thirtyDay = result.windows.find((w) => w.label === '30d');
+
+    assert.equal('resetsAt' in fiveHour, false);
+    assert.equal(typeof sevenDay.resetsAt, 'string');
+    assert.equal(typeof thirtyDay.resetsAt, 'string');
+
+    assert.deepEqual(validateEntry(result), {ok: true, errors: []});
 });
 
 test('calculates opencode UTC windows and bounded percentages', () => {
@@ -161,9 +218,10 @@ new Provider().fetch().then(result => process.stdout.write(JSON.stringify(result
         });
         const result = JSON.parse(stdout);
 
-        assert.equal(result.ok, true);
+        assert.equal(result.status, 'ok');
         assert.equal(result.usedPercent, 50);
         assert.equal(result.windows[0].percent, 50);
+        assert.deepEqual(result.windows[0].used, {value: 6, unit: 'USD'});
     } finally {
         fs.rmSync(fixtureDir, {recursive: true, force: true});
     }

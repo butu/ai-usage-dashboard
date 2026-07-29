@@ -162,17 +162,17 @@ deshalb vor Abschluss des Inkrements korrigiert. Finaler Smoke grün:
 - [x] 5a: State-v2-Schema, Fixture-Satz, Contract-Dokumentation, Validator und
   Cache-Inkompatibilitätsstrategie ohne Legacy-Migration vorbereiten, ohne den
   Laufzeit-Writer zu ändern.
-- [ ] 5b: Alle Provider, Orchestrator, State-Store und Collector-Stdout in
+- [x] 5b: Alle Provider, Orchestrator, State-Store und Collector-Stdout in
   einem Arbeitsstand auf V2 umstellen; `id`, `status`, strukturierte Fehler,
   Array-Fenster und numerische Einheiten verwenden; V1/V3 als Vor-State
   ignorieren.
-- [ ] 5c: Extension und Demo-State im selben Arbeitsstand auf V2 umstellen,
+- [x] 5c: Extension und Demo-State im selben Arbeitsstand auf V2 umstellen,
   Error-Text-Regex entfernen und V1/V3-State neutral behandeln.
-- [ ] 5d: Contract-Tests für V2, stale sowie ignorierte V1/V3-Caches ergänzen
+- [x] 5d: Contract-Tests für V2, stale sowie ignorierte V1/V3-Caches ergänzen
   und den Writer+Renderer-Schnitt als einen Commit verifizieren.
-- [ ] Verifizieren: V1- oder V3-Cache wird beim Collector-Lauf durch V2 ersetzt,
+- [x] Verifizieren: V1- oder V3-Cache wird beim Collector-Lauf durch V2 ersetzt,
   UI bleibt ohne JS-Fehler und User prüft Popup/Panel visuell.
-- [ ] Unabhängigen Reviewer für State-Contract, Cache-Inkompatibilität und Privacy-Risiken
+- [x] Unabhängigen Reviewer für State-Contract, Cache-Inkompatibilität und Privacy-Risiken
   einsetzen; Findings vor dem nächsten Inkrement beheben.
 
 ### 6. Extension in Runtime-, Model-, Format- und UI-Module schneiden

@@ -16,6 +16,12 @@ function fmt(dollars) {
     return (Math.round(dollars * 10) / 10).toFixed(1);
 }
 
+// State v2 window amounts are numeric {value, unit}, not formatted strings —
+// see shared/state.v2.schema.json's $defs/amount.
+function usdAmount(dollars) {
+    return {value: Math.round(dollars * 10) / 10, unit: 'USD'};
+}
+
 class OpencodeGoProvider extends BaseProvider {
     constructor(opts = {}) {
         super('opencode-go', opts);
@@ -44,12 +50,12 @@ class OpencodeGoProvider extends BaseProvider {
         const limits = this._effectiveLimits();
 
         if (!limits)
-            return this.errorEntry('invalid go limit config');
+            return this.errorEntry('not-configured', 'invalid go limit config');
 
         const dbPath = resolveDbPath();
 
         if (!dbPath)
-            return this.errorEntry(
+            return this.errorEntry('not-configured',
                 'opencode.db not found (checked $OPENCODE_DATA_DIR, $XDG_DATA_HOME/opencode, ~/.local/share/opencode)');
 
         const starts = windowStarts(Date.now());
@@ -57,14 +63,14 @@ class OpencodeGoProvider extends BaseProvider {
         const result = await runQuery(dbPath, starts);
 
         if (result.error)
-            return this.errorEntry(result.error);
+            return this.errorEntry('internal', result.error);
 
         let parsed;
 
         try {
             parsed = JSON.parse(result.stdout);
         } catch (e) {
-            return this.errorEntry('unexpected local usage data');
+            return this.errorEntry('internal', 'unexpected local usage data');
         }
 
         return this.mapUsage(parsed, limits, starts);
@@ -78,7 +84,7 @@ class OpencodeGoProvider extends BaseProvider {
         if (!w5h || !w7d || !w30d
             || typeof w5h.cost !== 'number' || typeof w7d.cost !== 'number'
             || typeof w30d.cost !== 'number')
-            return this.errorEntry('unexpected local usage data');
+            return this.errorEntry('internal', 'unexpected local usage data');
 
         const {h5: LIMIT_5H, d7: LIMIT_7D, d30: LIMIT_30D} = limits;
 
@@ -86,28 +92,29 @@ class OpencodeGoProvider extends BaseProvider {
             + `7d $${fmt(w7d.cost)}/${LIMIT_7D} · `
             + `30d $${fmt(w30d.cost)}/${LIMIT_30D}`;
 
+        // State V2's window schema only permits `resetsAt` when it is a
+        // valid ISO string — omit it entirely rather than emit null when
+        // resetsAtByWindow has no value for that window (notably the
+        // untouched/empty 5h window, which has no oldest message to derive
+        // a reset time from; mirrors claude.js).
+        const buildWindow = (label, cost, limit, resetsAtValue) => {
+            const window = {
+                label,
+                percent: percent(cost, limit),
+                used: usdAmount(cost),
+                limit: usdAmount(limit),
+            };
+
+            if (resetsAtValue)
+                window.resetsAt = resetsAtValue;
+
+            return window;
+        };
+
         const buildWindows = (resetsAtByWindow) => [
-            {
-                label: '5h',
-                percent: percent(w5h.cost, LIMIT_5H),
-                used: `$${fmt(w5h.cost)}`,
-                limit: `$${LIMIT_5H}`,
-                resetsAt: resetsAtByWindow.w5h,
-            },
-            {
-                label: '7d',
-                percent: percent(w7d.cost, LIMIT_7D),
-                used: `$${fmt(w7d.cost)}`,
-                limit: `$${LIMIT_7D}`,
-                resetsAt: resetsAtByWindow.w7d,
-            },
-            {
-                label: '30d',
-                percent: percent(w30d.cost, LIMIT_30D),
-                used: `$${fmt(w30d.cost)}`,
-                limit: `$${LIMIT_30D}`,
-                resetsAt: resetsAtByWindow.w30d,
-            },
+            buildWindow('5h', w5h.cost, LIMIT_5H, resetsAtByWindow.w5h),
+            buildWindow('7d', w7d.cost, LIMIT_7D, resetsAtByWindow.w7d),
+            buildWindow('30d', w30d.cost, LIMIT_30D, resetsAtByWindow.w30d),
         ];
 
         if (w5h.count === 0 && w7d.count === 0 && w30d.count === 0) {

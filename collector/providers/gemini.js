@@ -129,7 +129,7 @@ async function resolveOwnStoreToken() {
         ? store.gemini : null;
 
     if (!entry)
-        return {token: null, error: NOT_CONNECTED_ERROR};
+        return {token: null, code: 'auth-missing', error: NOT_CONNECTED_ERROR};
 
     if (typeof entry.access_token === 'string' && entry.access_token.length > 0
         && typeof entry.expires === 'number' && entry.expires > Date.now() + TOKEN_MARGIN_MS)
@@ -139,7 +139,7 @@ async function resolveOwnStoreToken() {
         ? entry.refresh_token : null;
 
     if (!refreshToken)
-        return {token: null, error: LOGIN_EXPIRED_ERROR};
+        return {token: null, code: 'auth-expired', error: LOGIN_EXPIRED_ERROR};
 
     let refreshed;
 
@@ -150,7 +150,7 @@ async function resolveOwnStoreToken() {
     }
 
     if (!refreshed)
-        return {token: null, error: LOGIN_REFRESH_FAILED_ERROR};
+        return {token: null, code: 'auth-expired', error: LOGIN_REFRESH_FAILED_ERROR};
 
     const expires = Date.now() + refreshed.expires_in * 1000;
 
@@ -182,25 +182,25 @@ class GeminiProvider extends BaseProvider {
         const resolved = await resolveOwnStoreToken();
 
         if (!resolved.token)
-            return this.errorEntry(resolved.error);
+            return this.errorEntry(resolved.code || 'auth-missing', resolved.error);
 
         let response;
 
         try {
             response = await callQuotaApi(resolved.token);
         } catch (e) {
-            return this.errorEntry(e && e.message ? e.message : String(e));
+            return this.errorEntry('unavailable', e && e.message ? e.message : String(e));
         }
 
         if (!response.ok)
-            return this.errorEntry(`quota API HTTP ${response.status}`);
+            return this.errorEntry('http', `quota API HTTP ${response.status}`);
 
         let payload;
 
         try {
             payload = await response.json();
         } catch (e) {
-            return this.errorEntry('unexpected quota payload');
+            return this.errorEntry('internal', 'unexpected quota payload');
         }
 
         return this.mapPayload(payload);
@@ -210,7 +210,7 @@ class GeminiProvider extends BaseProvider {
         const buckets = payload && Array.isArray(payload.buckets) ? payload.buckets : null;
 
         if (!buckets || buckets.length === 0)
-            return this.errorEntry('no quota buckets');
+            return this.errorEntry('internal', 'no quota buckets');
 
         const entries = [];
 
@@ -230,7 +230,7 @@ class GeminiProvider extends BaseProvider {
         }
 
         if (entries.length === 0)
-            return this.errorEntry('no quota buckets');
+            return this.errorEntry('internal', 'no quota buckets');
 
         let maxEntry = entries[0];
 
@@ -258,13 +258,18 @@ class GeminiProvider extends BaseProvider {
         // naming any model.
         const detail = `24h ${maxEntry.used}%`;
 
-        const windows = [
-            {
-                label: '24h',
-                percent: maxEntry.used,
-                resetsAt,
-            },
-        ];
+        // State V2's window schema only permits `resetsAt` when it is a
+        // valid ISO string — omit it entirely rather than emit null when
+        // the quota API didn't send a usable resetTime (mirrors claude.js).
+        const window = {
+            label: '24h',
+            percent: maxEntry.used,
+        };
+
+        if (resetsAt)
+            window.resetsAt = resetsAt;
+
+        const windows = [window];
 
         return this.okEntry({
             usedPercent: maxEntry.used,

@@ -126,7 +126,7 @@ async function resolveOwnStoreToken() {
         ? store.claude : null;
 
     if (!entry)
-        return {token: null, error: NOT_CONNECTED_ERROR};
+        return {token: null, code: 'auth-missing', error: NOT_CONNECTED_ERROR};
 
     if (typeof entry.access_token === 'string' && entry.access_token.length > 0
         && typeof entry.expires === 'number' && entry.expires > Date.now() + TOKEN_MARGIN_MS)
@@ -136,12 +136,12 @@ async function resolveOwnStoreToken() {
         ? entry.refresh_token : null;
 
     if (!refreshToken)
-        return {token: null, error: LOGIN_EXPIRED_ERROR};
+        return {token: null, code: 'auth-expired', error: LOGIN_EXPIRED_ERROR};
 
     const refreshed = await refreshAccessToken(refreshToken);
 
     if (!refreshed)
-        return {token: null, error: LOGIN_REFRESH_FAILED_ERROR};
+        return {token: null, code: 'auth-expired', error: LOGIN_REFRESH_FAILED_ERROR};
 
     const expires = Date.now() + refreshed.expires_in * 1000;
 
@@ -191,19 +191,19 @@ class ClaudeProvider extends BaseProvider {
         const resolved = await resolveOwnStoreToken();
 
         if (!resolved.token)
-            return this.errorEntry(resolved.error || NOT_CONNECTED_ERROR);
+            return this.errorEntry(resolved.code || 'auth-missing', resolved.error || NOT_CONNECTED_ERROR);
 
         let response;
 
         try {
             response = await callUsageApi(resolved.token);
         } catch (e) {
-            return this.errorEntry(e && e.message ? e.message : String(e));
+            return this.errorEntry('unavailable', e && e.message ? e.message : String(e));
         }
 
         if (!response.ok) {
             if (response.status === 401)
-                return this.errorEntry(LOGIN_EXPIRED_ERROR);
+                return this.errorEntry('auth-expired', LOGIN_EXPIRED_ERROR);
 
             // A 429 here is almost never a real rate limit: the usage API
             // answers this way when the token is bound to an organization
@@ -214,9 +214,9 @@ class ClaudeProvider extends BaseProvider {
             // like a transient hiccup and the panel silently keeps showing
             // stale numbers.
             if (response.status === 429)
-                return this.errorEntry(NO_SUBSCRIPTION_ORG_ERROR);
+                return this.errorEntry('not-configured', NO_SUBSCRIPTION_ORG_ERROR);
 
-            return this.errorEntry(`usage API HTTP ${response.status}`);
+            return this.errorEntry('http', `usage API HTTP ${response.status}`);
         }
 
         let payload;
@@ -224,7 +224,7 @@ class ClaudeProvider extends BaseProvider {
         try {
             payload = await response.json();
         } catch (e) {
-            return this.errorEntry('unexpected usage payload');
+            return this.errorEntry('internal', 'unexpected usage payload');
         }
 
         return this.mapPayload(payload);
@@ -240,7 +240,7 @@ class ClaudeProvider extends BaseProvider {
             ? sevenDay.utilization : null;
 
         if (fivePercent === null && sevenPercent === null)
-            return this.errorEntry('unexpected usage payload');
+            return this.errorEntry('internal', 'unexpected usage payload');
 
         let usedPercent;
         let resetsAtRaw;
@@ -272,18 +272,32 @@ class ClaudeProvider extends BaseProvider {
             }
         }
 
-        const windows = [
-            {
-                label: '5h',
-                percent: fivePercent === null ? null : Math.round(fivePercent),
-                resetsAt: toIsoOrNull(fiveHour && fiveHour.resets_at),
-            },
-            {
-                label: '7d',
-                percent: sevenPercent === null ? null : Math.round(sevenPercent),
-                resetsAt: toIsoOrNull(sevenDay && sevenDay.resets_at),
-            },
-        ];
+        // State V2's window schema requires a finite numeric `percent` (no
+        // null placeholder) and, when present, an ISO-string `resetsAt` —
+        // so only the windows that actually have a usable percentage are
+        // included here; the other one is simply omitted rather than
+        // emitted with a null percent that would fail schema validation.
+        const windows = [];
+
+        if (fivePercent !== null) {
+            const window = {label: '5h', percent: Math.round(fivePercent)};
+            const fiveResetsAt = toIsoOrNull(fiveHour && fiveHour.resets_at);
+
+            if (fiveResetsAt)
+                window.resetsAt = fiveResetsAt;
+
+            windows.push(window);
+        }
+
+        if (sevenPercent !== null) {
+            const window = {label: '7d', percent: Math.round(sevenPercent)};
+            const sevenResetsAt = toIsoOrNull(sevenDay && sevenDay.resets_at);
+
+            if (sevenResetsAt)
+                window.resetsAt = sevenResetsAt;
+
+            windows.push(window);
+        }
 
         return this.okEntry({
             usedPercent: Math.round(usedPercent),
