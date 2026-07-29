@@ -146,16 +146,18 @@ deshalb vor Abschluss des Inkrements korrigiert. Finaler Smoke grün:
 
 ### 4. Node-Credential- und HTTP-Seams konsolidieren
 
-- [ ] Gemeinsamen Node-CredentialStore mit atomarem Write und Modus 0600
+- [x] Gemeinsamen Node-CredentialStore mit atomarem Write und Modus 0600
   einführen; vier duplizierte Store-Implementierungen entfernen.
-- [ ] Token-Ablauf/Refresh-Orchestrierung und timeout-fähigen HTTP-Adapter
+- [x] Token-Ablauf/Refresh-Orchestrierung und timeout-fähigen HTTP-Adapter
   herauslösen; Provider auf dünne Request-/Mapping-Adapter reduzieren.
-- [ ] Typed Auth-/Timeout-/HTTP-Fehler intern erzeugen, ohne Secrets in Logs,
+- [x] Typed Auth-/Timeout-/HTTP-Fehler intern erzeugen, ohne Secrets in Logs,
   State oder Testausgaben zu leaken.
-- [ ] Tests für Store-Roundtrip, fehlgeschlagenen Refresh ohne Store-Änderung,
+- [x] Tests für Store-Roundtrip, fehlgeschlagenen Refresh ohne Store-Änderung,
   Dateimodus und Secret-Redaction ergänzen.
 - [ ] Vor Live-Verifikation Credential-Store sichern; Live-Collector aller
-  Provider und Store-Modus prüfen.
+   Provider und Store-Modus prüfen.
+  Status: Auf Wunsch des Users am 2026-07-29 bewusst nicht ausgeführt; die
+  lokale Verifikation umfasst 81/81 Tests und unabhängige Reviews.
 
 ### 5. State v2 als koordinierter Breaking Change
 

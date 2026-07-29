@@ -1,19 +1,18 @@
 'use strict';
 
-const fs = require('fs');
-const os = require('os');
-const path = require('path');
-
 const BaseProvider = require('../src/providers/provider.js');
+const {CredentialStore} = require('../src/credentials/store.js');
+const {resolveOAuthToken} = require('../src/credentials/tokenRefresh.js');
+const {requestJson} = require('../src/http/jsonClient.js');
 
-// Our own, provider-agnostic credential store (ADR 0002), keyed by an
-// arbitrary storeKey per account (e.g. "openai:privat" / "openai:firma").
-// This is the *only* place this adapter ever reads credentials from — no
-// other tool's login state is consulted or required. A missing storeKey
-// (should not happen in practice, see REGISTRY in collector.js) or a
-// missing/expired own-store entry is surfaced to the user directly.
-const OWN_STORE_DIR = path.join(os.homedir(), '.config', 'ai-usage-panel');
-const OWN_STORE_PATH = path.join(OWN_STORE_DIR, 'credentials.json');
+// Our own, provider-agnostic credential store (ADR 0002, consolidated in
+// Increment 4), keyed by an arbitrary storeKey per account (e.g.
+// "openai:privat" / "openai:firma"). This is the *only* place this adapter
+// ever reads credentials from — no other tool's login state is consulted
+// or required. A missing storeKey (should not happen in practice, see
+// REGISTRY in collector.js) or a missing/expired own-store entry is
+// surfaced to the user directly.
+const credentialStore = new CredentialStore();
 
 const USAGE_URL = 'https://chatgpt.com/backend-api/wham/usage';
 // Public Codex-CLI OAuth client (PKCE, no client_secret) — same client used
@@ -65,41 +64,6 @@ function claimsFromAccessToken(accessToken) {
     };
 }
 
-// Read our own credential store (ADR 0002). Returns {} on any error/missing
-// file so callers can treat "no entry" uniformly. Never throws.
-function readOwnStore() {
-    let raw;
-
-    try {
-        raw = fs.readFileSync(OWN_STORE_PATH, 'utf8');
-    } catch (e) {
-        return {};
-    }
-
-    try {
-        const parsed = JSON.parse(raw);
-        return parsed && typeof parsed === 'object' ? parsed : {};
-    } catch (e) {
-        return {};
-    }
-}
-
-// Write the own credential store atomically (tmp + rename) with chmod 600.
-// Best-effort: a write failure here must not break the current fetch.
-function writeOwnStore(store) {
-    try {
-        fs.mkdirSync(OWN_STORE_DIR, {recursive: true});
-
-        const tmpPath = `${OWN_STORE_PATH}.tmp-${process.pid}`;
-
-        fs.writeFileSync(tmpPath, JSON.stringify(store, null, 2), 'utf8');
-        fs.renameSync(tmpPath, OWN_STORE_PATH);
-        fs.chmodSync(OWN_STORE_PATH, 0o600);
-    } catch (e) {
-        // Best-effort; see comment above.
-    }
-}
-
 // Refreshes an access token via OpenAI's public Codex-CLI PKCE client — no
 // client_secret. Token endpoint expects form-urlencoded (verified: the
 // endpoint accepts form). Returns {access_token, expires_in} or null on any
@@ -111,10 +75,10 @@ async function refreshAccessToken(refreshToken) {
         client_id: CLIENT_ID,
     });
 
-    let response;
+    let result;
 
     try {
-        response = await fetch(TOKEN_URL, {
+        result = await requestJson(TOKEN_URL, {
             method: 'POST',
             headers: {'Content-Type': 'application/x-www-form-urlencoded'},
             body: body.toString(),
@@ -123,16 +87,7 @@ async function refreshAccessToken(refreshToken) {
         return null;
     }
 
-    if (!response.ok)
-        return null;
-
-    let payload;
-
-    try {
-        payload = await response.json();
-    } catch (e) {
-        return null;
-    }
+    const payload = result.json;
 
     if (!payload || typeof payload.access_token !== 'string' || payload.access_token.length === 0)
         return null;
@@ -152,57 +107,55 @@ async function resolveOwnStoreToken(storeKey) {
     if (!storeKey)
         return {token: null, accountId: null, code: 'auth-missing', error: NOT_CONNECTED_ERROR};
 
-    const store = readOwnStore();
-    const entry = store && typeof store[storeKey] === 'object' && store[storeKey] !== null
-        ? store[storeKey] : null;
+    const result = await resolveOAuthToken({
+        credentialStore,
+        entryKey: storeKey,
+        isMissing: (entry) => !entry || typeof entry.access_token !== 'string'
+            || entry.access_token.length === 0,
+        isValid: (entry) => typeof entry.expires === 'number'
+            && entry.expires > Date.now() + TOKEN_MARGIN_MS,
+        getRefreshToken: (entry) => typeof entry.refresh_token === 'string'
+            && entry.refresh_token.length > 0 ? entry.refresh_token : null,
+        refresh: refreshAccessToken,
+        buildEntry: (refreshed, entry, refreshToken) => {
+            const {accountId: newAccountId, plan: newPlan} =
+                claimsFromAccessToken(refreshed.access_token);
 
-    if (!entry || typeof entry.access_token !== 'string' || entry.access_token.length === 0)
-        return {token: null, accountId: null, code: 'auth-missing', error: NOT_CONNECTED_ERROR};
-
-    if (typeof entry.expires === 'number' && entry.expires > Date.now() + TOKEN_MARGIN_MS)
-        return {token: entry.access_token, accountId: entry.accountId || null, error: null};
-
-    const refreshToken = typeof entry.refresh_token === 'string' && entry.refresh_token.length > 0
-        ? entry.refresh_token : null;
-
-    if (!refreshToken)
-        return {token: null, accountId: null, code: 'auth-expired', error: LOGIN_EXPIRED_ERROR};
-
-    const refreshed = await refreshAccessToken(refreshToken);
-
-    if (!refreshed)
-        return {token: null, accountId: null, code: 'auth-expired', error: LOGIN_REFRESH_FAILED_ERROR};
-
-    const expires = Date.now() + refreshed.expires_in * 1000;
-    const {accountId: newAccountId, plan: newPlan} = claimsFromAccessToken(refreshed.access_token);
-    const accountId = newAccountId || entry.accountId || null;
-    const plan = newPlan || entry.plan || null;
-
-    writeOwnStore({
-        ...store,
-        [storeKey]: {
-            access_token: refreshed.access_token,
-            refresh_token: refreshToken,
-            expires,
-            accountId,
-            plan,
+            return {
+                access_token: refreshed.access_token,
+                refresh_token: refreshToken,
+                expires: Date.now() + refreshed.expires_in * 1000,
+                accountId: newAccountId || entry.accountId || null,
+                plan: newPlan || entry.plan || null,
+            };
         },
     });
 
-    return {token: refreshed.access_token, accountId, error: null};
+    switch (result.status) {
+        case 'valid':
+            return {token: result.token, accountId: result.entry.accountId || null, error: null};
+        case 'refreshed':
+            return {token: result.token, accountId: result.entry.accountId || null, error: null};
+        case 'no-refresh-token':
+            return {token: null, accountId: null, code: 'auth-expired', error: LOGIN_EXPIRED_ERROR};
+        case 'refresh-failed':
+            return {token: null, accountId: null, code: 'auth-expired', error: LOGIN_REFRESH_FAILED_ERROR};
+        case 'missing':
+        default:
+            return {token: null, accountId: null, code: 'auth-missing', error: NOT_CONNECTED_ERROR};
+    }
 }
 
 async function callUsageApi(access, accountId) {
-    const response = await fetch(USAGE_URL, {
+    return requestJson(USAGE_URL, {
         method: 'GET',
         headers: {
             'Authorization': `Bearer ${access}`,
             'ChatGPT-Account-Id': accountId,
             'Content-Type': 'application/json',
         },
+        throwOnHttpError: false,
     });
-
-    return response;
 }
 
 // Derive a short window label from its length in seconds, e.g. 3h / 7d.
@@ -239,29 +192,27 @@ class OpenAiProvider extends BaseProvider {
     }
 
     async _fetchAndMap(access, accountId) {
-        let response;
+        let result;
 
         try {
-            response = await callUsageApi(access, accountId);
+            result = await callUsageApi(access, accountId);
         } catch (e) {
-            return this.errorEntry('unavailable', e && e.message ? e.message : String(e));
+            if (e && e.type === 'timeout')
+                return this.errorEntry('timeout', 'usage API request timed out');
+
+            if (e && e.type === 'malformed-response')
+                return this.errorEntry('internal', 'unexpected usage payload');
+
+            return this.errorEntry('unavailable', 'usage API request failed');
         }
 
-        if (response.status === 401)
+        if (result.status === 401)
             return this.errorEntry('auth-expired', LOGIN_EXPIRED_ERROR);
 
-        if (!response.ok)
-            return this.errorEntry('http', `usage API HTTP ${response.status}`);
+        if (!result.ok)
+            return this.errorEntry('http', `usage API HTTP ${result.status}`);
 
-        let payload;
-
-        try {
-            payload = await response.json();
-        } catch (e) {
-            return this.errorEntry('internal', 'unexpected usage payload');
-        }
-
-        return this.mapPayload(payload);
+        return this.mapPayload(result.json);
     }
 
     mapPayload(payload) {

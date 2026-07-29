@@ -1,10 +1,31 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const http = require('node:http');
 const test = require('node:test');
 
 const ZaiProvider = require('../collector/providers/zai.js');
 const {validateState} = require('../collector/src/state/schema.js');
+const {requestJson} = require('../collector/src/http/jsonClient.js');
+
+// Starts a throwaway local HTTP server bound to 127.0.0.1 whose response is
+// fully controlled by `handler(req, res)`. Never talks to the real network,
+// and never touches the credential store.
+function startServer(handler) {
+    return new Promise((resolve) => {
+        const server = http.createServer(handler);
+
+        server.listen(0, '127.0.0.1', () => resolve(server));
+    });
+}
+
+function serverUrl(server) {
+    return `http://127.0.0.1:${server.address().port}/`;
+}
+
+function closeServer(server) {
+    return new Promise((resolve) => server.close(resolve));
+}
 
 // Wraps a single provider entry in a minimal, otherwise-valid V2 state
 // envelope so we can reuse the real schema validator instead of
@@ -129,21 +150,15 @@ test('mapApiError: Chinese "令牌过期或错误" upstream message maps to the 
     assert.deepEqual(validateEntry(entry), {ok: true, errors: []});
 });
 
-// resolveNonOkError() is what fetch() calls for a non-2xx HTTP response
-// before this fix, a 401/403 with a JSON body naming the auth failure was
-// never inspected — only the generic "HTTP <status>" string reached
-// mapApiError(), so auth-expired was missed. These tests exercise that
-// body-parsing step directly via a synthetic {status, json()} response,
-// without mocking the network or credential store.
+// resolveNonOkError() is what fetch() calls for a non-2xx HTTP response,
+// given the already-parsed (status, body) that requestJson() produced (see
+// callQuotaApi()/fetch() — no synthetic Response-like wrapper). These tests
+// exercise that status/body mapping directly, without mocking the network
+// or credential store.
 
-test('resolveNonOkError: HTTP 401 with English JSON msg body maps to auth-expired', async () => {
+test('resolveNonOkError: HTTP 401 with English JSON msg body maps to auth-expired', () => {
     const provider = new ZaiProvider();
-    const response = {
-        status: 401,
-        json: async () => ({msg: 'API key expired'}),
-    };
-
-    const {code, message} = await ZaiProvider.resolveNonOkError(response);
+    const {code, message} = ZaiProvider.resolveNonOkError(401, {msg: 'API key expired'});
     const entry = provider.errorEntry(code, message);
 
     assert.equal(entry.status, 'error');
@@ -154,14 +169,9 @@ test('resolveNonOkError: HTTP 401 with English JSON msg body maps to auth-expire
     assert.deepEqual(validateEntry(entry), {ok: true, errors: []});
 });
 
-test('resolveNonOkError: HTTP 403 with Chinese JSON msg body maps to the same auth-expired code/message', async () => {
+test('resolveNonOkError: HTTP 403 with Chinese JSON msg body maps to the same auth-expired code/message', () => {
     const provider = new ZaiProvider();
-    const response = {
-        status: 403,
-        json: async () => ({msg: '密钥无效'}),
-    };
-
-    const {code, message} = await ZaiProvider.resolveNonOkError(response);
+    const {code, message} = ZaiProvider.resolveNonOkError(403, {msg: '密钥无效'});
     const entry = provider.errorEntry(code, message);
 
     assert.equal(entry.status, 'error');
@@ -171,21 +181,59 @@ test('resolveNonOkError: HTTP 403 with Chinese JSON msg body maps to the same au
     assert.deepEqual(validateEntry(entry), {ok: true, errors: []});
 });
 
-test('resolveNonOkError: HTTP 500 with a non-JSON body falls back to a generic http error, not raw upstream text', async () => {
+test('resolveNonOkError: HTTP 500 with a non-JSON body falls back to a generic http error, not raw upstream text', () => {
     const provider = new ZaiProvider();
-    const response = {
-        status: 500,
-        json: async () => {
-            throw new SyntaxError('Unexpected token in JSON');
-        },
-    };
-
-    const {code, message} = await ZaiProvider.resolveNonOkError(response);
+    // requestJson() sets json to null when a non-2xx body wasn't parseable
+    // JSON — this is the local adaptation of that already-parsed shape.
+    const {code, message} = ZaiProvider.resolveNonOkError(500, null);
     const entry = provider.errorEntry(code, message);
 
     assert.equal(entry.status, 'error');
     assert.equal(entry.error.code, 'http');
     assert.equal(entry.error.message.includes('500'), false);
+
+    assert.deepEqual(validateEntry(entry), {ok: true, errors: []});
+});
+
+// Major finding from the independent review: a 401/403 with a non-JSON or
+// empty body previously fell through to mapApiError(`HTTP ${status}`),
+// which never matches AUTH_EXPIRED_PHRASES, so the user saw a generic
+// "quota API request failed" instead of the stable auth-expired message —
+// even though a 401/403 always means the key was rejected. Status alone
+// must be authoritative for these two codes, independent of body content.
+
+test('resolveNonOkError: HTTP 401 with a non-JSON (null) body still maps to auth-expired', () => {
+    const provider = new ZaiProvider();
+    const {code, message} = ZaiProvider.resolveNonOkError(401, null);
+    const entry = provider.errorEntry(code, message);
+
+    assert.equal(entry.status, 'error');
+    assert.equal(entry.error.code, 'auth-expired');
+    assert.equal(entry.error.message, 'Z.ai API key expired or invalid — update it in preferences');
+
+    assert.deepEqual(validateEntry(entry), {ok: true, errors: []});
+});
+
+test('resolveNonOkError: HTTP 403 with an empty JSON object body still maps to auth-expired', () => {
+    const provider = new ZaiProvider();
+    const {code, message} = ZaiProvider.resolveNonOkError(403, {});
+    const entry = provider.errorEntry(code, message);
+
+    assert.equal(entry.status, 'error');
+    assert.equal(entry.error.code, 'auth-expired');
+    assert.equal(entry.error.message, 'Z.ai API key expired or invalid — update it in preferences');
+
+    assert.deepEqual(validateEntry(entry), {ok: true, errors: []});
+});
+
+test('resolveNonOkError: HTTP 401 with an unrelated JSON msg body still maps to auth-expired (status wins)', () => {
+    const provider = new ZaiProvider();
+    const {code, message} = ZaiProvider.resolveNonOkError(401, {msg: 'internal server busy, please retry later'});
+    const entry = provider.errorEntry(code, message);
+
+    assert.equal(entry.status, 'error');
+    assert.equal(entry.error.code, 'auth-expired');
+    assert.equal(entry.error.message.includes('internal server busy'), false);
 
     assert.deepEqual(validateEntry(entry), {ok: true, errors: []});
 });
@@ -200,4 +248,61 @@ test('mapApiError: non-auth upstream failure message maps to a generic http erro
     assert.equal(entry.error.message.includes('internal server busy'), false);
 
     assert.deepEqual(validateEntry(entry), {ok: true, errors: []});
+});
+
+// Integration-boundary tests: real requestJson() call against a local
+// HTTP server, feeding its exact (status, json) output into
+// resolveNonOkError() — the same shape callQuotaApi()/fetch() pass in
+// production, without a synthetic Response-like wrapper. No credential
+// store or real network involved.
+
+test('integration: a 401 with a JSON auth-expired body round-trips through requestJson() to auth-expired', async () => {
+    const server = await startServer((req, res) => {
+        res.writeHead(401, {'Content-Type': 'application/json'});
+        res.end(JSON.stringify({msg: 'API key expired'}));
+    });
+
+    try {
+        const provider = new ZaiProvider();
+        const result = await requestJson(serverUrl(server), {throwOnHttpError: false});
+
+        assert.equal(result.ok, false);
+        assert.equal(result.status, 401);
+
+        const {code, message} = ZaiProvider.resolveNonOkError(result.status, result.json);
+        const entry = provider.errorEntry(code, message);
+
+        assert.equal(entry.error.code, 'auth-expired');
+        assert.equal(entry.error.message, 'Z.ai API key expired or invalid — update it in preferences');
+    } finally {
+        await closeServer(server);
+    }
+});
+
+test('integration: a 403 with a non-JSON/empty body still round-trips through requestJson() to auth-expired', async () => {
+    const server = await startServer((req, res) => {
+        // No body at all, and no Content-Type — the exact "non-JSON/empty"
+        // shape observed from Z.ai on some auth failures.
+        res.writeHead(403);
+        res.end();
+    });
+
+    try {
+        const provider = new ZaiProvider();
+        const result = await requestJson(serverUrl(server), {throwOnHttpError: false});
+
+        assert.equal(result.ok, false);
+        assert.equal(result.status, 403);
+        assert.equal(result.json, null);
+
+        const {code, message} = ZaiProvider.resolveNonOkError(result.status, result.json);
+        const entry = provider.errorEntry(code, message);
+
+        assert.equal(entry.error.code, 'auth-expired');
+        assert.equal(entry.error.message, 'Z.ai API key expired or invalid — update it in preferences');
+        // Never surface the raw (absent) upstream body/status text/headers.
+        assert.equal(entry.error.message.includes('403'), false);
+    } finally {
+        await closeServer(server);
+    }
 });

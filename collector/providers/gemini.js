@@ -1,16 +1,18 @@
 'use strict';
 
 const fs = require('fs');
-const os = require('os');
 const path = require('path');
 
 const BaseProvider = require('../src/providers/provider.js');
+const {CredentialStore} = require('../src/credentials/store.js');
+const {resolveOAuthToken} = require('../src/credentials/tokenRefresh.js');
+const {requestJson} = require('../src/http/jsonClient.js');
 
-// Our own, provider-agnostic credential store (ADR 0002 / Slice 10e). This
-// is the *only* place this adapter ever reads credentials from — no other
-// tool's login state is consulted or required.
-const OWN_STORE_DIR = path.join(os.homedir(), '.config', 'ai-usage-panel');
-const OWN_STORE_PATH = path.join(OWN_STORE_DIR, 'credentials.json');
+// Our own, provider-agnostic credential store (ADR 0002 / Slice 10e,
+// consolidated in Increment 4). This is the *only* place this adapter ever
+// reads credentials from — no other tool's login state is consulted or
+// required.
+const credentialStore = new CredentialStore();
 
 const QUOTA_URL = 'https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuota';
 const REFRESH_URL = 'https://oauth2.googleapis.com/token';
@@ -44,41 +46,6 @@ const NOT_CONNECTED_ERROR = 'not connected — open preferences to connect';
 const LOGIN_EXPIRED_ERROR = 'own Gemini login expired — reconnect in extension preferences';
 const LOGIN_REFRESH_FAILED_ERROR = 'own Gemini login refresh failed — reconnect in extension preferences';
 
-// Read our own credential store (ADR 0002). Returns {} on any error/missing
-// file so callers can treat "no gemini entry" uniformly. Never throws.
-function readOwnStore() {
-    let raw;
-
-    try {
-        raw = fs.readFileSync(OWN_STORE_PATH, 'utf8');
-    } catch (e) {
-        return {};
-    }
-
-    try {
-        const parsed = JSON.parse(raw);
-        return parsed && typeof parsed === 'object' ? parsed : {};
-    } catch (e) {
-        return {};
-    }
-}
-
-// Write the own credential store atomically (tmp + rename) with chmod 600.
-// Best-effort: a write failure here must not break the current fetch.
-function writeOwnStore(store) {
-    try {
-        fs.mkdirSync(OWN_STORE_DIR, {recursive: true});
-
-        const tmpPath = `${OWN_STORE_PATH}.tmp-${process.pid}`;
-
-        fs.writeFileSync(tmpPath, JSON.stringify(store, null, 2), 'utf8');
-        fs.renameSync(tmpPath, OWN_STORE_PATH);
-        fs.chmodSync(OWN_STORE_PATH, 0o600);
-    } catch (e) {
-        // Best-effort; see comment above.
-    }
-}
-
 async function refreshAccessToken(refreshToken) {
     const client = geminiClient();
 
@@ -92,22 +59,19 @@ async function refreshAccessToken(refreshToken) {
         client_secret: client.clientSecret,
     });
 
-    const response = await fetch(REFRESH_URL, {
-        method: 'POST',
-        headers: {'Content-Type': 'application/x-www-form-urlencoded'},
-        body: body.toString(),
-    });
-
-    if (!response.ok)
-        return null;
-
-    let payload;
+    let result;
 
     try {
-        payload = await response.json();
+        result = await requestJson(REFRESH_URL, {
+            method: 'POST',
+            headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+            body: body.toString(),
+        });
     } catch (e) {
         return null;
     }
+
+    const payload = result.json;
 
     if (!payload || typeof payload.access_token !== 'string' || payload.access_token.length === 0)
         return null;
@@ -124,52 +88,45 @@ async function refreshAccessToken(refreshToken) {
 // about: a missing/expired/unrefreshable entry is surfaced to the user
 // directly instead of falling back to any other tool's login state.
 async function resolveOwnStoreToken() {
-    const store = readOwnStore();
-    const entry = store && typeof store.gemini === 'object' && store.gemini !== null
-        ? store.gemini : null;
-
-    if (!entry)
-        return {token: null, code: 'auth-missing', error: NOT_CONNECTED_ERROR};
-
-    if (typeof entry.access_token === 'string' && entry.access_token.length > 0
-        && typeof entry.expires === 'number' && entry.expires > Date.now() + TOKEN_MARGIN_MS)
-        return {token: entry.access_token, error: null};
-
-    const refreshToken = typeof entry.refresh_token === 'string' && entry.refresh_token.length > 0
-        ? entry.refresh_token : null;
-
-    if (!refreshToken)
-        return {token: null, code: 'auth-expired', error: LOGIN_EXPIRED_ERROR};
-
-    let refreshed;
-
-    try {
-        refreshed = await refreshAccessToken(refreshToken);
-    } catch (e) {
-        refreshed = null;
-    }
-
-    if (!refreshed)
-        return {token: null, code: 'auth-expired', error: LOGIN_REFRESH_FAILED_ERROR};
-
-    const expires = Date.now() + refreshed.expires_in * 1000;
-
-    writeOwnStore({
-        ...store,
-        gemini: {access_token: refreshed.access_token, refresh_token: refreshToken, expires},
+    const result = await resolveOAuthToken({
+        credentialStore,
+        entryKey: 'gemini',
+        isMissing: (entry) => !entry,
+        isValid: (entry) => typeof entry.access_token === 'string' && entry.access_token.length > 0
+            && typeof entry.expires === 'number' && entry.expires > Date.now() + TOKEN_MARGIN_MS,
+        getRefreshToken: (entry) => typeof entry.refresh_token === 'string'
+            && entry.refresh_token.length > 0 ? entry.refresh_token : null,
+        refresh: refreshAccessToken,
+        buildEntry: (refreshed, entry, refreshToken) => ({
+            access_token: refreshed.access_token,
+            refresh_token: refreshToken,
+            expires: Date.now() + refreshed.expires_in * 1000,
+        }),
     });
 
-    return {token: refreshed.access_token, error: null};
+    switch (result.status) {
+        case 'valid':
+        case 'refreshed':
+            return {token: result.token, error: null};
+        case 'no-refresh-token':
+            return {token: null, code: 'auth-expired', error: LOGIN_EXPIRED_ERROR};
+        case 'refresh-failed':
+            return {token: null, code: 'auth-expired', error: LOGIN_REFRESH_FAILED_ERROR};
+        case 'missing':
+        default:
+            return {token: null, code: 'auth-missing', error: NOT_CONNECTED_ERROR};
+    }
 }
 
 async function callQuotaApi(accessToken) {
-    return fetch(QUOTA_URL, {
+    return requestJson(QUOTA_URL, {
         method: 'POST',
         headers: {
             'Authorization': `Bearer ${accessToken}`,
             'Content-Type': 'application/json',
         },
         body: JSON.stringify({}),
+        throwOnHttpError: false,
     });
 }
 
@@ -184,26 +141,24 @@ class GeminiProvider extends BaseProvider {
         if (!resolved.token)
             return this.errorEntry(resolved.code || 'auth-missing', resolved.error);
 
-        let response;
+        let result;
 
         try {
-            response = await callQuotaApi(resolved.token);
+            result = await callQuotaApi(resolved.token);
         } catch (e) {
-            return this.errorEntry('unavailable', e && e.message ? e.message : String(e));
+            if (e && e.type === 'timeout')
+                return this.errorEntry('timeout', 'quota API request timed out');
+
+            if (e && e.type === 'malformed-response')
+                return this.errorEntry('internal', 'unexpected quota payload');
+
+            return this.errorEntry('unavailable', 'quota API request failed');
         }
 
-        if (!response.ok)
-            return this.errorEntry('http', `quota API HTTP ${response.status}`);
+        if (!result.ok)
+            return this.errorEntry('http', `quota API HTTP ${result.status}`);
 
-        let payload;
-
-        try {
-            payload = await response.json();
-        } catch (e) {
-            return this.errorEntry('internal', 'unexpected quota payload');
-        }
-
-        return this.mapPayload(payload);
+        return this.mapPayload(result.json);
     }
 
     mapPayload(payload) {

@@ -1,17 +1,16 @@
 'use strict';
 
-const fs = require('fs');
-const os = require('os');
-const path = require('path');
-
 const BaseProvider = require('../src/providers/provider.js');
+const {CredentialStore} = require('../src/credentials/store.js');
+const {resolveOAuthToken} = require('../src/credentials/tokenRefresh.js');
+const {requestJson} = require('../src/http/jsonClient.js');
 
-// Our own, provider-agnostic credential store (ADR 0002 / Slice 10e). This
-// is the *only* place this adapter ever reads credentials from — no other
-// tool's login state is consulted or required. (The temporary read-only
-// opencode / claude-CLI fallbacks were removed again as intended.)
-const OWN_STORE_DIR = path.join(os.homedir(), '.config', 'ai-usage-panel');
-const OWN_STORE_PATH = path.join(OWN_STORE_DIR, 'credentials.json');
+// Our own, provider-agnostic credential store (ADR 0002 / Slice 10e,
+// consolidated in Increment 4). This is the *only* place this adapter ever
+// reads credentials from — no other tool's login state is consulted or
+// required. (The temporary read-only opencode / claude-CLI fallbacks were
+// removed again as intended.)
+const credentialStore = new CredentialStore();
 
 const USAGE_URL = 'https://api.anthropic.com/api/oauth/usage';
 const TOKEN_URL = 'https://platform.claude.com/v1/oauth/token';
@@ -26,41 +25,6 @@ const LOGIN_EXPIRED_ERROR = 'login expired — reconnect in extension preference
 const LOGIN_REFRESH_FAILED_ERROR = 'login refresh failed — reconnect in extension preferences';
 const NO_SUBSCRIPTION_ORG_ERROR =
     'no quota for the connected organization — reconnect and pick the org with your Claude subscription';
-
-// Read our own credential store (ADR 0002). Returns {} on any error/missing
-// file so callers can treat "no claude entry" uniformly. Never throws.
-function readOwnStore() {
-    let raw;
-
-    try {
-        raw = fs.readFileSync(OWN_STORE_PATH, 'utf8');
-    } catch (e) {
-        return {};
-    }
-
-    try {
-        const parsed = JSON.parse(raw);
-        return parsed && typeof parsed === 'object' ? parsed : {};
-    } catch (e) {
-        return {};
-    }
-}
-
-// Write the own credential store atomically (tmp + rename) with chmod 600.
-// Best-effort: a write failure here must not break the current fetch.
-function writeOwnStore(store) {
-    try {
-        fs.mkdirSync(OWN_STORE_DIR, {recursive: true});
-
-        const tmpPath = `${OWN_STORE_PATH}.tmp-${process.pid}`;
-
-        fs.writeFileSync(tmpPath, JSON.stringify(store, null, 2), 'utf8');
-        fs.renameSync(tmpPath, OWN_STORE_PATH);
-        fs.chmodSync(OWN_STORE_PATH, 0o600);
-    } catch (e) {
-        // Best-effort; see comment above.
-    }
-}
 
 // Refreshes an access token via Claude's public PKCE client — no
 // client_secret, matching the "kein client_secret" constraint verified from
@@ -78,10 +42,10 @@ async function refreshAccessToken(refreshToken) {
         client_id: CLIENT_ID,
     });
 
-    let response;
+    let result;
 
     try {
-        response = await fetch(TOKEN_URL, {
+        result = await requestJson(TOKEN_URL, {
             method: 'POST',
             headers: {'Content-Type': 'application/json'},
             body,
@@ -90,16 +54,7 @@ async function refreshAccessToken(refreshToken) {
         return null;
     }
 
-    if (!response.ok)
-        return null;
-
-    let payload;
-
-    try {
-        payload = await response.json();
-    } catch (e) {
-        return null;
-    }
+    const payload = result.json;
 
     if (!payload || typeof payload.access_token !== 'string' || payload.access_token.length === 0)
         return null;
@@ -121,40 +76,34 @@ async function refreshAccessToken(refreshToken) {
 // about: a missing/expired/unrefreshable entry is surfaced to the user
 // directly instead of falling back to any other tool's login state.
 async function resolveOwnStoreToken() {
-    const store = readOwnStore();
-    const entry = store && typeof store.claude === 'object' && store.claude !== null
-        ? store.claude : null;
-
-    if (!entry)
-        return {token: null, code: 'auth-missing', error: NOT_CONNECTED_ERROR};
-
-    if (typeof entry.access_token === 'string' && entry.access_token.length > 0
-        && typeof entry.expires === 'number' && entry.expires > Date.now() + TOKEN_MARGIN_MS)
-        return {token: entry.access_token, error: null};
-
-    const refreshToken = typeof entry.refresh_token === 'string' && entry.refresh_token.length > 0
-        ? entry.refresh_token : null;
-
-    if (!refreshToken)
-        return {token: null, code: 'auth-expired', error: LOGIN_EXPIRED_ERROR};
-
-    const refreshed = await refreshAccessToken(refreshToken);
-
-    if (!refreshed)
-        return {token: null, code: 'auth-expired', error: LOGIN_REFRESH_FAILED_ERROR};
-
-    const expires = Date.now() + refreshed.expires_in * 1000;
-
-    writeOwnStore({
-        ...store,
-        claude: {
+    const result = await resolveOAuthToken({
+        credentialStore,
+        entryKey: 'claude',
+        isMissing: (entry) => !entry,
+        isValid: (entry) => typeof entry.access_token === 'string' && entry.access_token.length > 0
+            && typeof entry.expires === 'number' && entry.expires > Date.now() + TOKEN_MARGIN_MS,
+        getRefreshToken: (entry) => typeof entry.refresh_token === 'string'
+            && entry.refresh_token.length > 0 ? entry.refresh_token : null,
+        refresh: refreshAccessToken,
+        buildEntry: (refreshed) => ({
             access_token: refreshed.access_token,
             refresh_token: refreshed.refresh_token,
-            expires,
-        },
+            expires: Date.now() + refreshed.expires_in * 1000,
+        }),
     });
 
-    return {token: refreshed.access_token, error: null};
+    switch (result.status) {
+        case 'valid':
+        case 'refreshed':
+            return {token: result.token, error: null};
+        case 'no-refresh-token':
+            return {token: null, code: 'auth-expired', error: LOGIN_EXPIRED_ERROR};
+        case 'refresh-failed':
+            return {token: null, code: 'auth-expired', error: LOGIN_REFRESH_FAILED_ERROR};
+        case 'missing':
+        default:
+            return {token: null, code: 'auth-missing', error: NOT_CONNECTED_ERROR};
+    }
 }
 
 function toIsoOrNull(raw) {
@@ -169,16 +118,15 @@ function toIsoOrNull(raw) {
 }
 
 async function callUsageApi(access) {
-    const response = await fetch(USAGE_URL, {
+    return requestJson(USAGE_URL, {
         method: 'GET',
         headers: {
             'Authorization': `Bearer ${access}`,
             'anthropic-beta': 'oauth-2025-04-20',
             'Content-Type': 'application/json',
         },
+        throwOnHttpError: false,
     });
-
-    return response;
 }
 
 class ClaudeProvider extends BaseProvider {
@@ -193,16 +141,22 @@ class ClaudeProvider extends BaseProvider {
         if (!resolved.token)
             return this.errorEntry(resolved.code || 'auth-missing', resolved.error || NOT_CONNECTED_ERROR);
 
-        let response;
+        let result;
 
         try {
-            response = await callUsageApi(resolved.token);
+            result = await callUsageApi(resolved.token);
         } catch (e) {
-            return this.errorEntry('unavailable', e && e.message ? e.message : String(e));
+            if (e && e.type === 'timeout')
+                return this.errorEntry('timeout', 'usage API request timed out');
+
+            if (e && e.type === 'malformed-response')
+                return this.errorEntry('internal', 'unexpected usage payload');
+
+            return this.errorEntry('unavailable', 'usage API request failed');
         }
 
-        if (!response.ok) {
-            if (response.status === 401)
+        if (!result.ok) {
+            if (result.status === 401)
                 return this.errorEntry('auth-expired', LOGIN_EXPIRED_ERROR);
 
             // A 429 here is almost never a real rate limit: the usage API
@@ -213,21 +167,13 @@ class ClaudeProvider extends BaseProvider {
             // subscription org returned 200. Say so, otherwise this looks
             // like a transient hiccup and the panel silently keeps showing
             // stale numbers.
-            if (response.status === 429)
+            if (result.status === 429)
                 return this.errorEntry('not-configured', NO_SUBSCRIPTION_ORG_ERROR);
 
-            return this.errorEntry('http', `usage API HTTP ${response.status}`);
+            return this.errorEntry('http', `usage API HTTP ${result.status}`);
         }
 
-        let payload;
-
-        try {
-            payload = await response.json();
-        } catch (e) {
-            return this.errorEntry('internal', 'unexpected usage payload');
-        }
-
-        return this.mapPayload(payload);
+        return this.mapPayload(result.json);
     }
 
     mapPayload(payload) {

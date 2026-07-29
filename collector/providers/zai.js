@@ -1,18 +1,16 @@
 'use strict';
 
-const fs = require('fs');
-const os = require('os');
-const path = require('path');
-
 const BaseProvider = require('../src/providers/provider.js');
+const {CredentialStore} = require('../src/credentials/store.js');
+const {requestJson} = require('../src/http/jsonClient.js');
 
-// Our own, provider-agnostic credential store (ADR 0002, Slice 10d/10e).
-// This is the *only* place this adapter ever reads a key from. Unlike the
-// OAuth providers, this is a single API key (no login/refresh flow),
-// written by the "Z.ai" key field in extension preferences (prefs.js, GJS
-// runtime — re-implemented there, not shared as a module).
-const OWN_STORE_DIR = path.join(os.homedir(), '.config', 'ai-usage-panel');
-const OWN_STORE_PATH = path.join(OWN_STORE_DIR, 'credentials.json');
+// Our own, provider-agnostic credential store (ADR 0002, Slice 10d/10e,
+// consolidated in Increment 4). This is the *only* place this adapter ever
+// reads a key from. Unlike the OAuth providers, this is a single API key
+// (no login/refresh flow), written by the "Z.ai" key field in extension
+// preferences (prefs.js, GJS runtime — re-implemented there, not shared as
+// a module).
+const credentialStore = new CredentialStore();
 
 const QUOTA_URL = 'https://api.z.ai/api/monitor/usage/quota/limit';
 
@@ -48,30 +46,11 @@ function mapApiError(rawMessage) {
     return {code: 'http', message: 'quota API request failed'};
 }
 
-// Read our own credential store. Returns {} on any error/missing file so
-// callers can treat "no zai entry" uniformly. Never throws.
-function readOwnStore() {
-    let raw;
-
-    try {
-        raw = fs.readFileSync(OWN_STORE_PATH, 'utf8');
-    } catch (e) {
-        return {};
-    }
-
-    try {
-        const parsed = JSON.parse(raw);
-        return parsed && typeof parsed === 'object' ? parsed : {};
-    } catch (e) {
-        return {};
-    }
-}
-
 // Resolve the API key to use from our own credential store (ADR 0002,
 // populated by the "Z.ai" key field in prefs.js). Returns null when the
 // store has no "zai" entry or the entry's key is empty/missing.
 function resolveApiKey() {
-    const entry = readOwnStore().zai;
+    const entry = credentialStore.read().zai;
 
     if (!entry || typeof entry.key !== 'string' || entry.key.length === 0)
         return null;
@@ -80,41 +59,41 @@ function resolveApiKey() {
 }
 
 // Resolves a stable {code, message} error pair from a non-2xx quota API
-// response. Z.ai sometimes returns a JSON body with a `msg` field (e.g. on
-// 401/403) that carries the same bilingual auth-expired phrasing as the
-// success-path failure body — without this, those responses fell through
-// to a generic "HTTP <status>" message and never matched
-// AUTH_EXPIRED_PHRASES. Uses only the standard Response#json() API, is
-// resilient to a non-JSON or unreadable body, and bounds the message
-// length identically to the success-path check so upstream text can never
-// balloon into state/error.message.
-async function resolveNonOkError(response) {
-    let body = null;
-
-    try {
-        body = await response.json();
-    } catch (e) {
-        body = null;
-    }
+// response, given its already-parsed status/body (see callQuotaApi() —
+// requestJson() parses the body once; this never re-reads or re-parses it).
+// `body` is whatever requestJson() produced: a parsed JSON object, or null
+// when the body was empty/non-JSON.
+//
+// A 401/403 always means the configured key was rejected — Z.ai does not
+// reliably send a JSON body naming the failure on every such response (a
+// non-JSON or empty body has been observed), so status alone is treated as
+// authoritative for auth-expired rather than falling through to a generic
+// "HTTP <status>" message that a body-less/malformed 401/403 would
+// otherwise produce. Any other non-2xx status still goes through the
+// bilingual body.msg phrase match (mapApiError()) with the same length
+// bound as the success-path check, so upstream text can never balloon into
+// state/error.message.
+function resolveNonOkError(status, body) {
+    if (status === 401 || status === 403)
+        return {code: 'auth-expired', message: AUTH_EXPIRED_MESSAGE};
 
     const rawMessage = body && typeof body.msg === 'string'
             && body.msg.length > 0 && body.msg.length <= 64
         ? body.msg
-        : `HTTP ${response.status}`;
+        : `HTTP ${status}`;
 
     return mapApiError(rawMessage);
 }
 
 async function callQuotaApi(key) {
-    const response = await fetch(QUOTA_URL, {
+    return requestJson(QUOTA_URL, {
         method: 'GET',
         headers: {
             'Authorization': `Bearer ${key}`,
             'Content-Type': 'application/json',
         },
+        throwOnHttpError: false,
     });
-
-    return response;
 }
 
 class ZaiProvider extends BaseProvider {
@@ -128,27 +107,27 @@ class ZaiProvider extends BaseProvider {
         if (!key)
             return this.errorEntry('auth-missing', NOT_CONNECTED_ERROR);
 
-        let response;
+        let result;
 
         try {
-            response = await callQuotaApi(key);
+            result = await callQuotaApi(key);
         } catch (e) {
-            return this.errorEntry('unavailable', e && e.message ? e.message : String(e));
+            if (e && e.type === 'timeout')
+                return this.errorEntry('timeout', 'quota API request timed out');
+
+            if (e && e.type === 'malformed-response')
+                return this.errorEntry('internal', 'unexpected quota payload');
+
+            return this.errorEntry('unavailable', 'quota API request failed');
         }
 
-        if (!response.ok) {
-            const {code, message} = await resolveNonOkError(response);
+        if (!result.ok) {
+            const {code, message} = resolveNonOkError(result.status, result.json);
 
             return this.errorEntry(code, message);
         }
 
-        let body;
-
-        try {
-            body = await response.json();
-        } catch (e) {
-            return this.errorEntry('internal', 'unexpected quota payload');
-        }
+        const body = result.json;
 
         if (!body || body.success !== true || body.code !== 200
                 || !body.data || !Array.isArray(body.data.limits)) {
@@ -252,9 +231,9 @@ class ZaiProvider extends BaseProvider {
 // isolation, without needing to mock the network/credential store.
 ZaiProvider.mapApiError = mapApiError;
 
-// Exposed as a static for unit testing the non-2xx body-parsing logic in
-// isolation, using a synthetic {status, json()} response stand-in — no
-// network or credential store mocking required.
+// Exposed as a static for unit testing the non-2xx status/body mapping in
+// isolation, using plain (status, body) arguments — no network, no
+// Response-like stand-in, and no credential store mocking required.
 ZaiProvider.resolveNonOkError = resolveNonOkError;
 
 module.exports = ZaiProvider;
