@@ -12,10 +12,13 @@ Gemini, OpenAI und Z.ai verwaltet die Extension dafür einen eigenen,
 provider-übergreifenden Credential-Store (siehe unten) — es werden keine
 Logins anderer Tools (z. B. der Gemini-CLI, der Claude-CLI, Codex oder
 opencode) mitbenutzt oder vorausgesetzt. Einzige Ausnahme ist
-**opencode go**: dieser Provider liest ausschließlich lokale
-Nutzungsdaten aus der SQLite-Datenbank von
+**opencode go**: Ohne weitere Konfiguration liest dieser Provider
+ausschließlich lokale Nutzungsdaten aus der SQLite-Datenbank von
 [opencode](https://opencode.ai) (`~/.local/share/opencode/opencode.db`)
-und benötigt keinerlei Zugangsdaten.
+und benötigt keinerlei Zugangsdaten. Optional lässt sich stattdessen eine
+Server-Quelle konfigurieren (siehe "opencode go: optionale Server-Nutzung"
+unten) — dann sind die autoritativen Werte der opencode.ai-Website zu
+sehen statt der lokalen Schätzung.
 
 ## Voraussetzungen
 
@@ -82,9 +85,9 @@ Nach einem erfolgreichen Login zeigt die Zeile **"Connected"** (bzw. bei
 OpenAI zusätzlich den Plan, z. B. "Connected (plus)"); vorher steht dort
 **"Connect"**, danach **"Reconnect"**.
 
-Wichtig: Gib niemals API-Keys, Access- oder Refresh-Tokens im Chat, in
+Wichtig: Gib niemals API-Keys, Access- oder Refresh-Tokens, Cookies im Chat, in
 Issues oder ins Repository ein — Secrets gehören ausschließlich in den
-lokalen Credential-Store (siehe unten) bzw. in das Key-Feld der
+lokalen Credential-Store (siehe unten) bzw. in das Key-/Cookie-Feld der
 Einstellungen.
 
 ## Eigener Credential-Store
@@ -105,11 +108,33 @@ irgendwelchen alten Token-Caches. Fehlt ein Eintrag oder ist er
 abgelaufen und nicht mehr erneuerbar, zeigt die Extension das jeweilige
 Konto als "nicht verbunden" an und verweist auf die Einstellungen.
 
-Die einzige Ausnahme ist **opencode go**: Dieser Provider braucht gar
-keine Zugangsdaten aus `credentials.json`, sondern liest ausschließlich
-lokal aus `~/.local/share/opencode/opencode.db` (Domänenquelle für
-Kosten/Nutzung von opencode selbst) — dort steckt bewusst kein
-Credential-Fallback.
+Die einzige Ausnahme ist **opencode go**: Ohne konfigurierte Server-Nutzung
+braucht dieser Provider gar keine Zugangsdaten aus `credentials.json`,
+sondern liest ausschließlich lokal aus
+`~/.local/share/opencode/opencode.db`. Wird die optionale Server-Nutzung
+konfiguriert (siehe unten), landet dafür ein `{url, cookie}`-Eintrag unter
+dem Schlüssel `opencode-go` in derselben Datei — auch dort greift chmod
+600, kein Zusatz-Fallback.
+
+## opencode go: optionale Server-Nutzung
+
+Standardmäßig schätzt opencode go lokal aus `opencode.db`. Wer stattdessen
+die **autoritativen Werte der opencode.ai-Website** sehen will, kann in
+den Einstellungen unter "opencode go — server usage" eine Workspace-URL
+und das zugehörige Cookie hinterlegen:
+
+- Die **URL** muss `https://opencode.ai/…` sein (exakter Host, sonst lehnt
+  die Extension den Eintrag ab) — so kann das Cookie nie an einen anderen
+  Host geschickt werden.
+- Das **Cookie** ist ein Passwort-Feld: Der bestehende Wert wird nie
+  angezeigt, nur "Configured"/"Not configured". Akzeptiert wird entweder
+  ein kompletter Cookie-Header (z. B. `auth=…` oder `oc_locale=de; auth=…`)
+  oder nur der rohe `auth`-Wert allein.
+- Sobald ein Eintrag existiert, ist er **maßgeblich** — es gibt dann
+  keinen stillen Rückfall auf die lokale Schätzung mehr, auch nicht bei
+  einem Server-Fehler (der wird stattdessen klar als Fehler angezeigt).
+- Gib das Cookie niemals im Chat, in Issues oder ins Repository ein —
+  siehe "Konten verbinden" oben.
 
 ## Anzeige im Panel
 
@@ -166,7 +191,9 @@ Einstieg, zum Beispiel `node collector/bin/collector.js --help`.
 
 - Es werden ausschließlich die Nutzungs-/Quota-Endpunkte der jeweiligen
   Anbieter abgefragt (Anthropic, Google, OpenAI, Z.ai) sowie lokal die
-  opencode-Datenbank gelesen.
+  opencode-Datenbank gelesen. Ist opencode go optional auf Server-Nutzung
+  konfiguriert, wird das Cookie ausschließlich an `https://opencode.ai`
+  gesendet (Host wird vor jedem Request geprüft), an keinen anderen Host.
 - Zugangsdaten liegen nur lokal in `~/.config/ai-usage-panel/credentials.json`
   (Modus 600) sowie temporär im Arbeitsspeicher des Collector-Prozesses.
 - Es werden keine Zugangsdaten protokolliert oder an Dritte übertragen.

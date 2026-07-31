@@ -3,6 +3,7 @@
 const assert = require('node:assert/strict');
 const {execFileSync, spawnSync} = require('node:child_process');
 const fs = require('node:fs');
+const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
@@ -19,6 +20,13 @@ const {
     startOfWeekUTC,
     windowStarts,
 } = require('../collector/src/opencode/windows.js');
+const {
+    resolveCookieHeader,
+    validateServerEntry,
+    parseServerHydration,
+    fetchServerHtml,
+} = require('../collector/src/opencode/serverUsage.js');
+const {HttpTimeoutError} = require('../collector/src/http/errors.js');
 
 // Wraps a single provider entry in a minimal, otherwise-valid V2 state
 // envelope so we can reuse the real schema validator instead of
@@ -198,11 +206,13 @@ import sqlite3
 import sys
 import time
 
+now_ms = int(time.time() * 1000)
+
 conn = sqlite3.connect(sys.argv[1])
-conn.execute('CREATE TABLE message (data TEXT)')
+conn.execute('CREATE TABLE message (time_created INTEGER NOT NULL, data TEXT)')
 conn.execute(
-    'INSERT INTO message (data) VALUES (?)',
-    (json.dumps({'providerID': 'opencode-go', 'role': 'assistant', 'cost': 6, 'time': {'created': int(time.time() * 1000)}}),),
+    'INSERT INTO message (time_created, data) VALUES (?, ?)',
+    (now_ms, json.dumps({'providerID': 'opencode-go', 'role': 'assistant', 'cost': 6, 'time': {'created': now_ms}})),
 )
 conn.commit()
 conn.close()
@@ -224,5 +234,168 @@ new Provider().fetch().then(result => process.stdout.write(JSON.stringify(result
         assert.deepEqual(result.windows[0].used, {value: 6, unit: 'USD'});
     } finally {
         fs.rmSync(fixtureDir, {recursive: true, force: true});
+    }
+});
+
+// --- opencode-go server usage (optional credentials.json entry) ----------
+//
+// Same throwaway-local-http-server convention as test/http-json-client.test.js
+// (127.0.0.1, ephemeral port) — never talks to the real network, no live
+// credentials involved anywhere below.
+
+function startServer(handler) {
+    return new Promise((resolve) => {
+        const server = http.createServer(handler);
+        server.listen(0, '127.0.0.1', () => resolve(server));
+    });
+}
+
+function serverUrl(server, urlPath = '/') {
+    return `http://127.0.0.1:${server.address().port}${urlPath}`;
+}
+
+function closeServer(server) {
+    return new Promise((resolve) => server.close(resolve));
+}
+
+const HYDRATION_HTML = `
+rollingUsage:$R[35]={status:"ok",resetInSec:5149,usagePercent:33}
+weeklyUsage:$R[36]={status:"ok",resetInSec:412345,usagePercent:27}
+monthlyUsage:$R[37]={status:"ok",resetInSec:987654,usagePercent:64}
+`;
+
+test('resolveCookieHeader: normalizes a raw auth value, preserves full cookie headers as-is', () => {
+    assert.equal(resolveCookieHeader('sess_fake_9f8c2b7a'), 'auth=sess_fake_9f8c2b7a');
+    assert.equal(resolveCookieHeader('auth=sess_fake_9f8c2b7a'), 'auth=sess_fake_9f8c2b7a');
+    assert.equal(
+        resolveCookieHeader('oc_locale=de; auth=sess_fake_9f8c2b7a'),
+        'oc_locale=de; auth=sess_fake_9f8c2b7a');
+    // Malformed ";"-only string (no "=" anywhere) must never be silently
+    // rewritten — passed through unchanged.
+    assert.equal(resolveCookieHeader('foo;bar'), 'foo;bar');
+});
+
+test('validateServerEntry: only accepts https://opencode.ai, rejects other hosts/schemes/missing fields', () => {
+    const valid = validateServerEntry({url: 'https://opencode.ai/workspace/wrk_1/go', cookie: 'auth=x'});
+
+    assert.equal(valid.url, 'https://opencode.ai/workspace/wrk_1/go');
+    assert.equal(valid.cookie, 'auth=x');
+
+    assert.throws(() => validateServerEntry({url: 'http://opencode.ai', cookie: 'auth=x'}));
+    assert.throws(() => validateServerEntry({url: 'https://evil.example.com', cookie: 'auth=x'}));
+    assert.throws(() => validateServerEntry({url: 'https://opencode.ai'}));
+    assert.throws(() => validateServerEntry({cookie: 'auth=x'}));
+});
+
+test('parseServerHydration: maps rollingUsage/weeklyUsage/monthlyUsage, rejects negative and clamps >100', () => {
+    const parsed = parseServerHydration(HYDRATION_HTML);
+
+    assert.deepEqual(parsed.rollingUsage, {resetInSec: 5149, usagePercent: 33});
+    assert.deepEqual(parsed.weeklyUsage, {resetInSec: 412345, usagePercent: 27});
+    assert.deepEqual(parsed.monthlyUsage, {resetInSec: 987654, usagePercent: 64});
+
+    assert.equal(parseServerHydration(HYDRATION_HTML.replace('usagePercent:33', 'usagePercent:-5')), null);
+    assert.equal(
+        parseServerHydration(HYDRATION_HTML.replace('usagePercent:64', 'usagePercent:142'))
+            .monthlyUsage.usagePercent,
+        100);
+    assert.equal(parseServerHydration(HYDRATION_HTML.replace('status:"ok"', 'status:"error"')), null);
+});
+
+test('mapServerUsage: maps a valid hydration payload to 5h/7d/30d windows and the highest percentage', () => {
+    const provider = new OpencodeGoProvider();
+    const result = provider.mapServerUsage(parseServerHydration(HYDRATION_HTML));
+
+    assert.equal(result.status, 'ok');
+    assert.equal(result.usedPercent, 64);
+    assert.equal(result.detail, '5h 33% · 7d 27% · 30d 64%');
+    assert.deepEqual(result.windows.map(w => w.percent), [33, 27, 64]);
+    assert.deepEqual(validateEntry(result), {ok: true, errors: []});
+});
+
+test('fetchServerHtml: sends the normalized Cookie header and returns the response text (real local server)', async () => {
+    let seenCookie = null;
+    let seenAccept = null;
+
+    const server = await startServer((req, res) => {
+        seenCookie = req.headers.cookie;
+        seenAccept = req.headers.accept;
+        res.writeHead(200, {'Content-Type': 'text/html'});
+        res.end(HYDRATION_HTML);
+    });
+
+    try {
+        const result = await fetchServerHtml(serverUrl(server), 'sess_fake_raw_value');
+
+        assert.equal(result.ok, true);
+        assert.equal(result.status, 200);
+        assert.equal(result.text, HYDRATION_HTML);
+        assert.equal(seenCookie, 'auth=sess_fake_raw_value');
+        assert.equal(seenAccept, 'text/html');
+    } finally {
+        await closeServer(server);
+    }
+});
+
+test('fetchServerHtml: a non-2xx response is reported as {ok:false, status}, not thrown', async () => {
+    const server = await startServer((req, res) => {
+        res.writeHead(500, {'Content-Type': 'text/html'});
+        res.end('boom');
+    });
+
+    try {
+        const result = await fetchServerHtml(serverUrl(server), 'auth=x');
+
+        assert.equal(result.ok, false);
+        assert.equal(result.status, 500);
+    } finally {
+        await closeServer(server);
+    }
+});
+
+test('fetchServerHtml: throws HttpTimeoutError when the server never responds within timeoutMs', async () => {
+
+    const server = await startServer((req, res) => {
+        setTimeout(() => res.end('too late'), 2000);
+    });
+
+    try {
+        await assert.rejects(
+            () => fetchServerHtml(serverUrl(server), 'auth=x', {timeoutMs: 50}),
+            (err) => {
+                assert.ok(err instanceof HttpTimeoutError);
+                return true;
+            },
+        );
+    } finally {
+        await closeServer(server);
+    }
+});
+
+test('fetchServerUsage: an invalid entry (wrong host) is rejected before any request is made', async () => {
+    let requestWasMade = false;
+
+    const server = await startServer((req, res) => {
+        requestWasMade = true;
+        res.writeHead(200, {'Content-Type': 'text/html'});
+        res.end(HYDRATION_HTML);
+    });
+
+    try {
+        // A real, reachable server, but its URL is not https://opencode.ai —
+        // validateServerEntry must reject it before fetchServerHtml is ever
+        // called, proving there is no fallback to the local-DB path either
+        // (the error is clearly a server-usage config error, not
+        // "opencode.db not found").
+        const result = await new OpencodeGoProvider().fetchServerUsage({
+            url: serverUrl(server), cookie: 'auth=x',
+        });
+
+        assert.equal(result.status, 'error');
+        assert.equal(result.error.code, 'not-configured');
+        assert.match(result.error.message, /server usage config invalid/);
+        assert.equal(requestWasMade, false);
+    } finally {
+        await closeServer(server);
     }
 });

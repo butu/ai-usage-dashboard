@@ -1,8 +1,20 @@
 'use strict';
 
 const BaseProvider = require('../src/providers/provider.js');
+const {CredentialStore} = require('../src/credentials/store.js');
 const {resolveDbPath, runQuery} = require('../src/opencode/usageDb.js');
 const {percent, resetTimes, windowStarts} = require('../src/opencode/windows.js');
+const {
+    validateServerEntry,
+    fetchServerHtml,
+    parseServerHydration,
+} = require('../src/opencode/serverUsage.js');
+
+// Own credential store (ADR 0002, consolidated in Increment 4). The
+// optional "opencode-go" entry ({url, cookie}), written by prefs.js,
+// decides whether this adapter calls the workspace's own usage page
+// instead of deriving usage from opencode.db.
+const credentialStore = new CredentialStore();
 
 // Default limits from opencode.ai/docs/go, 2026-07-23. Configurable via
 // GSettings (go-limit-5h/7d/30d), passed through by the collector CLI as
@@ -47,6 +59,14 @@ class OpencodeGoProvider extends BaseProvider {
     }
 
     async fetch() {
+        // Opt-in server-usage path: once configured, it is authoritative
+        // and never falls back to the local-DB path (no silently divergent
+        // numbers), even when the entry itself turns out to be invalid.
+        const serverEntry = credentialStore.read()['opencode-go'];
+
+        if (serverEntry && typeof serverEntry === 'object')
+            return this.fetchServerUsage(serverEntry);
+
         const limits = this._effectiveLimits();
 
         if (!limits)
@@ -54,12 +74,12 @@ class OpencodeGoProvider extends BaseProvider {
 
         const dbPath = resolveDbPath();
 
-        if (!dbPath)
+        if (!dbPath) {
             return this.errorEntry('not-configured',
                 'opencode.db not found (checked $OPENCODE_DATA_DIR, $XDG_DATA_HOME/opencode, ~/.local/share/opencode)');
+        }
 
         const starts = windowStarts(Date.now());
-
         const result = await runQuery(dbPath, starts);
 
         if (result.error)
@@ -74,6 +94,72 @@ class OpencodeGoProvider extends BaseProvider {
         }
 
         return this.mapUsage(parsed, limits, starts);
+    }
+
+    // Any HTTP/transport/parse failure becomes a distinct, stable State v2
+    // error — never containing the cookie.
+    async fetchServerUsage(entry) {
+        let validated;
+
+        try {
+            validated = validateServerEntry(entry);
+        } catch (e) {
+            return this.errorEntry('not-configured', `server usage config invalid: ${e.message}`);
+        }
+
+        let result;
+
+        try {
+            result = await fetchServerHtml(validated.url, validated.cookie);
+        } catch (e) {
+            if (e && e.type === 'timeout')
+                return this.errorEntry('timeout', 'server usage request timed out');
+
+            if (e && e.type === 'malformed-response')
+                return this.errorEntry('internal', 'unexpected server usage response');
+
+            return this.errorEntry('unavailable', 'server usage request failed');
+        }
+
+        if (!result.ok)
+            return this.errorEntry('http', `server usage HTTP ${result.status}`);
+
+        const parsed = parseServerHydration(result.text);
+
+        if (!parsed)
+            return this.errorEntry('internal', 'unexpected server usage payload');
+
+        return this.mapServerUsage(parsed);
+    }
+
+    mapServerUsage(parsed) {
+        const now = Date.now();
+
+        const windows = [
+            {label: '5h', usage: parsed.rollingUsage},
+            {label: '7d', usage: parsed.weeklyUsage},
+            {label: '30d', usage: parsed.monthlyUsage},
+        ].map(w => ({
+            label: w.label,
+            percent: Math.round(w.usage.usagePercent),
+            resetsAt: new Date(now + w.usage.resetInSec * 1000).toISOString(),
+        }));
+
+        const detail = windows.map(w => `${w.label} ${w.percent}%`).join(' · ');
+
+        let maxWindow = windows[0];
+
+        for (const w of windows) {
+            if (w.percent > maxWindow.percent)
+                maxWindow = w;
+        }
+
+        return this.okEntry({
+            usedPercent: maxWindow.percent,
+            detail,
+            resetsAt: maxWindow.resetsAt,
+            windows,
+        });
     }
 
     mapUsage(parsed, limits, starts) {

@@ -809,7 +809,122 @@ export default class AiUsagePanelPreferences extends ExtensionPreferences {
 
         page.add(accountsGroup);
 
-        const goLimitsGroup = new Adw.PreferencesGroup({title: 'opencode go limits'});
+        // opencode go — optional server usage (authoritative values from the
+        // opencode.ai workspace usage page instead of the local opencode.db
+        // estimate). Stored as {url, cookie} under "opencode-go"; the cookie
+        // is never pre-filled or shown (same rule as the Z.ai key above).
+        const goServerHasConfig = () => {
+            const entry = readCredentialStore()['opencode-go'];
+
+            return !!(entry && typeof entry.url === 'string' && entry.url.length > 0
+                && typeof entry.cookie === 'string' && entry.cookie.length > 0);
+        };
+
+        const goServerGroup = new Adw.PreferencesGroup({
+            title: 'opencode go — server usage (optional)',
+            description: 'Ruft die serverseitigen Werte deines opencode.ai-Workspace ab, statt sie lokal zu schätzen. Die URL muss https://opencode.ai/… sein — das Cookie verlässt den Rechner nie an einen anderen Host. Cookie-Feld: kompletter Cookie-Header (z. B. "auth=…") oder nur der rohe auth-Wert.',
+        });
+
+        // Full-width rows (Adw.EntryRow/PasswordEntryRow), not a pile of
+        // suffix widgets on one ActionRow — that squeezed the title down to
+        // a sliver and wrapped it one character per line.
+        const existingGoUrl = readCredentialStore()['opencode-go']?.url;
+
+        const goUrlEntry = new Adw.EntryRow({
+            title: 'Workspace URL',
+            text: typeof existingGoUrl === 'string' ? existingGoUrl : '',
+        });
+        goServerGroup.add(goUrlEntry);
+
+        const goCookieEntry = new Adw.PasswordEntryRow({title: 'Cookie or auth value'});
+        goServerGroup.add(goCookieEntry);
+
+        const goServerRow = new Adw.ActionRow({
+            title: 'Server usage',
+            subtitle: goServerHasConfig() ? 'Configured' : 'Not configured',
+        });
+
+        const goSaveButton = new Gtk.Button({label: 'Save', valign: Gtk.Align.CENTER});
+        const goRemoveButton = new Gtk.Button({
+            label: 'Remove',
+            valign: Gtk.Align.CENTER,
+            sensitive: goServerHasConfig(),
+        });
+        goRemoveButton.add_css_class('destructive-action');
+
+        goServerRow.add_suffix(goSaveButton);
+        goServerRow.add_suffix(goRemoveButton);
+        goServerGroup.add(goServerRow);
+
+        const goRefreshStatus = () => {
+            goServerRow.subtitle = goServerHasConfig() ? 'Configured' : 'Not configured';
+            goRemoveButton.sensitive = goServerHasConfig();
+        };
+
+        goSaveButton.connect('clicked', () => {
+            const url = goUrlEntry.get_text().trim();
+            const cookie = goCookieEntry.get_text().trim();
+
+            // An empty submission must never wipe an existing config — just
+            // re-state the current status, same rule as the Z.ai key above.
+            if (url.length === 0 && cookie.length === 0) {
+                goServerRow.subtitle = goServerHasConfig()
+                    ? 'Configured (enter URL + cookie to replace)'
+                    : 'Not configured (enter URL + cookie first)';
+                return;
+            }
+
+            if (url.length === 0 || cookie.length === 0) {
+                goServerRow.subtitle = 'Error: URL and cookie are both required';
+                return;
+            }
+
+            // GJS has no global URL constructor (unlike a browser/Node), so
+            // validation uses GLib's own URI parser instead.
+            let parsedUrl;
+
+            try {
+                parsedUrl = GLib.Uri.parse(url, GLib.UriFlags.NONE);
+            } catch (e) {
+                goServerRow.subtitle = 'Error: invalid URL';
+                return;
+            }
+
+            if (parsedUrl.get_scheme() !== 'https' || parsedUrl.get_host() !== 'opencode.ai') {
+                goServerRow.subtitle = 'Error: URL must be https://opencode.ai/…';
+                return;
+            }
+
+            try {
+                const store = readCredentialStore();
+                store['opencode-go'] = {url, cookie};
+                writeCredentialStore(store);
+                goCookieEntry.set_text('');
+                goRefreshStatus();
+            } catch (e) {
+                goServerRow.subtitle = 'Error: could not save server usage config';
+            }
+        });
+
+        goRemoveButton.connect('clicked', () => {
+            try {
+                const store = readCredentialStore();
+                delete store['opencode-go'];
+                writeCredentialStore(store);
+                goUrlEntry.set_text('');
+                goCookieEntry.set_text('');
+                goRefreshStatus();
+            } catch (e) {
+                goServerRow.subtitle = 'Error: could not remove server usage config';
+            }
+        });
+
+        page.add(goServerGroup);
+
+        const goLimitsGroup = new Adw.PreferencesGroup({
+            title: 'opencode go limits',
+            description: 'Nur wirksam, solange oben keine Server-Konfiguration gesetzt ist (dann gelten die serverseitigen Werte).',
+        });
 
         for (const limit of GO_LIMITS) {
             const limitAdjustment = new Gtk.Adjustment({
