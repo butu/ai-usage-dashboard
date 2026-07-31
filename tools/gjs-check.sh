@@ -7,7 +7,7 @@ if ! command -v gjs >/dev/null 2>&1; then
     exit 1
 fi
 
-for module in extension.js prefs.js nodeResolver.js; do
+for module in extension.js prefs.js nodeResolver.js lib/runtime/collectorRunner.js lib/runtime/stateSource.js lib/model/stateContract.js lib/model/percent.js lib/model/windows.js lib/model/providerStatus.js lib/model/timeFormat.js lib/ui/percentBar.js lib/ui/providerIcon.js lib/ui/panelMenu.js; do
     output=$(gjs -m "$module" 2>&1)
     status=$?
 

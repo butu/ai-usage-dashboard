@@ -179,16 +179,19 @@ deshalb vor Abschluss des Inkrements korrigiert. Finaler Smoke grün:
 
 ### 6. Extension in Runtime-, Model-, Format- und UI-Module schneiden
 
-- [ ] `nodeResolver`, CollectorRunner und asynchrone StateSource als Runtime-
+- [x] `nodeResolver`, CollectorRunner und asynchrone StateSource als Runtime-
   Adapter extrahieren; FileMonitor-, Debounce- und Lifecycle-Cleanup bewahren.
-- [ ] Reines UsageModel sowie Zeit-/Einheitenformatierung aus `extension.js`
+- [x] Reines UsageModel sowie Zeit-/Einheitenformatierung aus `extension.js`
   herauslösen und per Node-Test testbar halten.
-- [ ] Panel-Indicator, Menu, Items und Cairo-Bar in UI-Module zerlegen;
+- [x] Panel-Indicator, Menu, Items und Cairo-Bar in UI-Module zerlegen;
   visuelles Verhalten beibehalten.
-- [ ] Purity-Check ergänzen: Shell-nahe Module enthalten kein synchrones I/O,
+- [x] Purity-Check ergänzen: Shell-nahe Module enthalten kein synchrones I/O,
   HTTP oder unzulässige `gi://`-Abhängigkeiten in purem Modellcode.
 - [ ] Verifizieren: Unit-Tests, GJS-Selftest, Syntax-Gate sowie
-  Enable/Disable/Enable-Nested-Smoke ohne doppelte Timer oder JS-Fehler.
+   Enable/Disable/Enable-Nested-Smoke ohne doppelte Timer oder JS-Fehler.
+  Status: Nested-Smoke auf Wunsch des Users am 2026-07-29 bewusst nicht
+  ausgeführt; lokale Tests, Syntax-/Purity-Gates und unabhängige Reviews sind
+  grün.
 
 ### 7. Preferences und OAuth-Module vertiefen
 
