@@ -3,6 +3,6 @@
     "name": "AI Usage Panel",
     "description": "Shows quota usage of multiple AI accounts (Claude, Gemini, OpenAI, Z.ai, opencode go) in the top panel.",
     "version": 3,
-    "shell-version": ["46"],
+    "shell-version": ["46", "50"],
     "settings-schema": "org.gnome.shell.extensions.ai-usage-panel"
 }
